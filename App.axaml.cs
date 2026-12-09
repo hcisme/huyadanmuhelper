@@ -1,8 +1,12 @@
+using System.Diagnostics;
 using System.Reflection;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Threading;
 using DanmuHelper.Constant;
+using DanmuHelper.Models;
+using DanmuHelper.Protocol;
 using DanmuHelper.Services;
 using DanmuHelper.Views;
 using Application = Avalonia.Application;
@@ -11,8 +15,19 @@ namespace DanmuHelper;
 
 public partial class App : Application
 {
+    private static readonly TimeSpan EnterCooldown = TimeSpan.FromSeconds(2);
+
+    private readonly AppSettingsService _settingsService = new();
+    private readonly SemaphoreSlim _huyaSyncLock = new(1, 1);
+
     private TrayService? _trayService;
     private TrayMenuWindow? _trayMenuWindow;
+    private SettingsWindow? _settingsWindow;
+    private DanmuOverlayWindow? _danmuOverlay;
+    private HuyaDanmuClient? _huyaClient;
+    private string? _huyaRoomId;
+    private DateTime _lastEnterShownAt;
+    private bool _huyaErrorShown;
 
     public override void Initialize()
     {
@@ -25,26 +40,234 @@ public partial class App : Application
         {
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
+            _settingsService.Load();
+
             var appName = Assembly.GetExecutingAssembly().GetName().Name ?? AppConstant.AppName;
             _trayService = new TrayService();
             _trayService.Initialize(appName, ShowTrayMenu);
             AppDomain.CurrentDomain.ProcessExit += (_, _) => _trayService?.Dispose();
 
             _trayMenuWindow = TrayMenuWindow.CreateWarmedUp();
+
+            _danmuOverlay = new DanmuOverlayWindow { Speed = _settingsService.Settings.DanmakuSpeed };
+            _danmuOverlay.WarmUp();
+
+            _ = StartHuyaClientAsync(_settingsService.Settings.RoomId);
         }
 
         base.OnFrameworkInitializationCompleted();
     }
+
+    private async Task StartHuyaClientAsync(string? roomId)
+    {
+        roomId = string.IsNullOrWhiteSpace(roomId) ? null : roomId.Trim();
+        _huyaRoomId = roomId;
+        _huyaErrorShown = false;
+        _lastEnterShownAt = default;
+
+        if (string.IsNullOrWhiteSpace(roomId))
+        {
+            Trace.WriteLine("[Huya] 未配置房间号，跳过连接");
+            return;
+        }
+
+        var client = new HuyaDanmuClient(new HuyaDanmuOptions
+        {
+            RoomId = roomId
+        });
+        _huyaClient = client;
+
+        client.ChatReceived += message =>
+        {
+            if (!ReferenceEquals(_huyaClient, client)) return;
+            Dispatcher.UIThread.Post(() => PushDanmu(message.NickName, message.Text));
+        };
+
+        client.GiftReceived += message =>
+        {
+            if (!ReferenceEquals(_huyaClient, client)) return;
+
+            var giftName = string.IsNullOrWhiteSpace(message.GiftName) ? "礼物" : message.GiftName;
+            var text = $"送出 {giftName} x{message.GiftCount}";
+            Dispatcher.UIThread.Post(() => PushDanmu(message.NickName, text, DanmuLineKind.Gift));
+        };
+
+        client.UserEnterReceived += message =>
+        {
+            if (!ReferenceEquals(_huyaClient, client)) return;
+
+            var now = DateTime.UtcNow;
+            if (now - _lastEnterShownAt < EnterCooldown) return;
+            _lastEnterShownAt = now;
+
+            var text = string.IsNullOrWhiteSpace(message.NobleName)
+                ? "进入了直播间"
+                : $"{message.NobleName} 进入了直播间";
+            Dispatcher.UIThread.Post(() => PushDanmu(message.NickName, text, DanmuLineKind.Enter));
+        };
+
+        client.NobleGuardNoticeReceived += message =>
+        {
+            if (!ReferenceEquals(_huyaClient, client)) return;
+
+            var text = string.IsNullOrWhiteSpace(message.Text) ? "开通了守护" : message.Text;
+            Dispatcher.UIThread.Post(() => PushDanmu(message.NickName, text, DanmuLineKind.NobleGuard));
+        };
+
+        client.ErrorReceived += error =>
+        {
+            if (ReferenceEquals(_huyaClient, client))
+            {
+                ReportHuyaError(error.Message);
+            }
+        };
+
+        try
+        {
+            await client.StartAsync();
+
+            if (!ReferenceEquals(_huyaClient, client)) return;
+
+            if (client.IsConnected)
+            {
+                Dispatcher.UIThread.Post(() =>
+                    PushDanmu("虎牙", $"{roomId} 已连接", DanmuLineKind.System));
+            }
+            else
+            {
+                ReportHuyaError("连接未建立");
+            }
+        }
+        catch (Exception ex)
+        {
+            ReportHuyaError($"启动失败: {ex.Message}");
+        }
+    }
+
+    private void ReportHuyaError(string message)
+    {
+        Trace.WriteLine($"[Huya] {message}");
+        if (_huyaErrorShown) return;
+
+        _huyaErrorShown = true;
+        Dispatcher.UIThread.Post(() => PushDanmu("虎牙", message, DanmuLineKind.System));
+    }
+
+    public AppSettingsService SettingsService => _settingsService;
+
+    public void PushDanmu(string nickName, string text, DanmuLineKind kind = DanmuLineKind.Chat)
+    {
+        if (!IsKindVisible(kind)) return;
+
+        (_danmuOverlay ??= new DanmuOverlayWindow()).Push(new DanmuLine(nickName, text, kind));
+    }
+
+    public void ApplySettings()
+    {
+        if (_danmuOverlay is not null)
+        {
+            _danmuOverlay.Speed = _settingsService.Settings.DanmakuSpeed;
+        }
+
+        _ = SyncHuyaClientWithSettingsAsync();
+    }
+
+    public void ShowSettings()
+    {
+        if (_settingsWindow is { } existing)
+        {
+            existing.Show();
+            existing.Activate();
+            return;
+        }
+
+        var window = new SettingsWindow(_settingsService);
+        _settingsWindow = window;
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_settingsWindow, window))
+            {
+                _settingsWindow = null;
+            }
+        };
+
+        window.Show();
+        window.Activate();
+    }
+
+    private async Task SyncHuyaClientWithSettingsAsync()
+    {
+        await _huyaSyncLock.WaitAsync();
+        try
+        {
+            var desiredRoomId = string.IsNullOrWhiteSpace(_settingsService.Settings.RoomId)
+                ? null
+                : _settingsService.Settings.RoomId.Trim();
+
+            if (string.Equals(_huyaRoomId, desiredRoomId, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            await StopHuyaClientAsync();
+
+            if (desiredRoomId is null)
+            {
+                Dispatcher.UIThread.Post(() =>
+                    PushDanmu("虎牙", "已断开直播间", DanmuLineKind.System));
+                return;
+            }
+
+            await StartHuyaClientAsync(desiredRoomId);
+        }
+        finally
+        {
+            _huyaSyncLock.Release();
+        }
+    }
+
+    private async Task StopHuyaClientAsync()
+    {
+        var client = _huyaClient;
+        _huyaClient = null;
+        _huyaRoomId = null;
+
+        if (client is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await Task.WhenAny(client.DisposeAsync().AsTask(), Task.Delay(2000));
+        }
+        catch
+        {
+            // ignored
+        }
+    }
+
+    private bool IsKindVisible(DanmuLineKind kind) => kind switch
+    {
+        DanmuLineKind.Chat => _settingsService.Settings.ShowChat,
+        DanmuLineKind.Gift => _settingsService.Settings.ShowGift,
+        DanmuLineKind.Enter => _settingsService.Settings.ShowUserEnter,
+        DanmuLineKind.NobleGuard => _settingsService.Settings.ShowNobleGuard,
+        DanmuLineKind.System => _settingsService.Settings.ShowSystem,
+        _ => true
+    };
 
     private void ShowTrayMenu(int x, int y)
     {
         (_trayMenuWindow ??= new TrayMenuWindow()).ShowAtCursor(x, y);
     }
 
-    public void ExitApplication()
+    public async void ExitApplication()
     {
         _trayService?.Dispose();
         _trayService = null;
+
+        await StopHuyaClientAsync();
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {

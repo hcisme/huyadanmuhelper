@@ -3,16 +3,18 @@ using WinForms = System.Windows.Forms;
 
 namespace DanmuHelper.Services;
 
-public sealed class TrayService
+public sealed partial class TrayService
 {
+    private const string TrayIconResourceName = "DanmuHelper.Assets.tray.ico";
+
     private NotifyIcon? _notifyIcon;
     private readonly object _disposeLock = new();
     private bool _disposed;
     private Action<int, int>? _showMenuAt;
 
-    [DllImport("user32.dll")]
+    [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetCursorPos(out NativePoint point);
+    private static partial bool GetCursorPos(out NativePoint point);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint
@@ -25,27 +27,43 @@ public sealed class TrayService
     {
         _showMenuAt = showMenuAt;
 
-        var processPath = Environment.ProcessPath;
-        Icon icon;
-        try
-        {
-            icon = string.IsNullOrEmpty(processPath)
-                ? SystemIcons.Application
-                : Icon.ExtractAssociatedIcon(processPath) ?? SystemIcons.Application;
-        }
-        catch
-        {
-            icon = SystemIcons.Application;
-        }
-
         _notifyIcon = new NotifyIcon
         {
-            Icon = icon,
+            Icon = LoadTrayIcon(),
             Text = appName,
             Visible = true
         };
 
         _notifyIcon.MouseClick += OnMouseClick;
+    }
+
+    private static Icon LoadTrayIcon()
+    {
+        try
+        {
+            using var stream = typeof(TrayService).Assembly.GetManifestResourceStream(TrayIconResourceName);
+            if (stream is not null)
+            {
+                var size = WinForms.SystemInformation.SmallIconSize;
+                return new Icon(stream, size.Width, size.Height);
+            }
+        }
+        catch
+        {
+            // Fall back to the executable icon below.
+        }
+
+        var processPath = Environment.ProcessPath;
+        try
+        {
+            return string.IsNullOrEmpty(processPath)
+                ? SystemIcons.Application
+                : Icon.ExtractAssociatedIcon(processPath) ?? SystemIcons.Application;
+        }
+        catch
+        {
+            return SystemIcons.Application;
+        }
     }
 
     public void Dispose()

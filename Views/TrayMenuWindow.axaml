@@ -9,7 +9,7 @@
         Background="Transparent"
         TransparencyLevelHint="Transparent"
         SizeToContent="WidthAndHeight"
-        MinWidth="120"
+        MinWidth="136"
         CanResize="False"
         WindowStartupLocation="Manual">
 
@@ -45,6 +45,8 @@
         </Border.Transitions>
 
         <StackPanel>
+            <Button Content="设置" Click="Settings_Click" HorizontalAlignment="Stretch" />
+            <Border Height="1" Background="#E8E8E8" Margin="8,4" />
             <Button Content="退出" Click="Exit_Click" HorizontalAlignment="Stretch" />
         </StackPanel>
     </Border>

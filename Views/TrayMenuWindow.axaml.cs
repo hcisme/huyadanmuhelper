@@ -156,4 +156,10 @@ public partial class TrayMenuWindow : Window
         await HideWithAnimation();
         (Application.Current as App)?.ExitApplication();
     }
+
+    private async void Settings_Click(object? sender, RoutedEventArgs e)
+    {
+        await HideWithAnimation();
+        (Application.Current as App)?.ShowSettings();
+    }
 }

@@ -1,0 +1,153 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="DanmuHelper.Views.SettingsWindow"
+        Title="设置 - DanmuHelper"
+        Icon="/Assets/app.png"
+        Width="540"
+        SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="True"
+        WindowStartupLocation="CenterScreen"
+        Background="#F5F6F8">
+
+    <Window.Styles>
+        <Style Selector="Border.card">
+            <Setter Property="Background" Value="White" />
+            <Setter Property="BorderBrush" Value="#E6E8EB" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="18" />
+        </Style>
+        <Style Selector="TextBlock.sectionTitle">
+            <Setter Property="FontSize" Value="16" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="#1F2329" />
+        </Style>
+        <Style Selector="TextBlock.rowLabel">
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Foreground" Value="#1F2329" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.hint">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="#8A8F99" />
+        </Style>
+        <Style Selector="Button.primary">
+            <Setter Property="Background" Value="#1677FF" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="Button">
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="ToggleSwitch">
+            <Setter Property="OnContent" Value="开" />
+            <Setter Property="OffContent" Value="关" />
+        </Style>
+        <Style Selector="Button.primary:pointerover">
+            <Setter Property="Background" Value="#0F6AE8" />
+        </Style>
+        <Style Selector="Button.primary:pressed">
+            <Setter Property="Background" Value="#0B5ED1" />
+        </Style>
+    </Window.Styles>
+
+    <StackPanel Margin="24" Spacing="16">
+        <StackPanel Spacing="4">
+            <TextBlock Text="设置" FontSize="24" FontWeight="SemiBold" Foreground="#1F2329" />
+            <TextBlock Text="修改后点击“确定”才会保存并生效" Classes="hint" />
+        </StackPanel>
+
+        <Border Classes="card">
+            <StackPanel Spacing="12">
+                <TextBlock Text="直播间" Classes="sectionTitle" />
+                <Grid ColumnDefinitions="96,*">
+                    <TextBlock Text="房间号" Classes="rowLabel" />
+                    <TextBox Name="RoomIdBox"
+                             Grid.Column="1"
+                             MaxLength="20"
+                             Height="34"
+                             VerticalContentAlignment="Center" />
+                </Grid>
+                <TextBlock Text="修改房间号后点击确定，会自动切换到新的直播间。"
+                           Classes="hint"
+                           Margin="96,0,0,0" />
+            </StackPanel>
+        </Border>
+
+        <Border Classes="card">
+            <StackPanel Spacing="12">
+                <TextBlock Text="弹幕设置" Classes="sectionTitle" />
+                <Grid ColumnDefinitions="96,*,52">
+                    <TextBlock Text="滚动速度" Classes="rowLabel" />
+                    <Slider Name="SpeedSlider"
+                            Grid.Column="1"
+                            Minimum="5"
+                            Maximum="160"
+                            TickFrequency="5"
+                            IsSnapToTickEnabled="True"
+                            VerticalAlignment="Center"
+                            ValueChanged="SpeedSlider_ValueChanged" />
+                    <TextBlock Name="SpeedValueText"
+                               Grid.Column="2"
+                               HorizontalAlignment="Right"
+                               VerticalAlignment="Center"
+                               FontWeight="SemiBold" />
+                </Grid>
+                <TextBlock Text="数值越大，弹幕从右向左滚动的速度越快。"
+                           Classes="hint"
+                           Margin="96,0,0,0" />
+            </StackPanel>
+        </Border>
+
+        <Border Classes="card">
+            <StackPanel Spacing="10">
+                <TextBlock Text="显示内容" Classes="sectionTitle" />
+                <TextBlock Text="关闭后，对应类型的消息不会再进入弹幕。" Classes="hint" />
+
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="聊天弹幕" Classes="rowLabel" />
+                    <ToggleSwitch Name="ShowChatToggle" Grid.Column="1" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="礼物提示" Classes="rowLabel" />
+                    <ToggleSwitch Name="ShowGiftToggle" Grid.Column="1" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="进房提示" Classes="rowLabel" />
+                    <ToggleSwitch Name="ShowUserEnterToggle" Grid.Column="1" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="守护提示" Classes="rowLabel" />
+                    <ToggleSwitch Name="ShowNobleGuardToggle" Grid.Column="1" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="系统提示" Classes="rowLabel" />
+                    <ToggleSwitch Name="ShowSystemToggle" Grid.Column="1" />
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <TextBlock Name="ErrorText"
+                   Foreground="#C62828"
+                   TextWrapping="Wrap"
+                   IsVisible="False" />
+
+        <Grid ColumnDefinitions="*,Auto,Auto">
+            <Button Grid.Column="1"
+                    Content="取消"
+                    IsCancel="True"
+                    MinWidth="84"
+                    Margin="12,0,0,0"
+                    Click="Cancel_Click" />
+            <Button Grid.Column="2"
+                    Classes="primary"
+                    Content="确定"
+                    IsDefault="True"
+                    MinWidth="84"
+                    Margin="8,0,0,0"
+                    Click="Ok_Click" />
+        </Grid>
+    </StackPanel>
+</Window>
