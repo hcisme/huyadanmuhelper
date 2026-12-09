@@ -1,6 +1,4 @@
 using Avalonia;
-using System;
-using System.Threading;
 
 namespace DanmuHelper;
 
