@@ -1,0 +1,761 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Net;
+using System.Net.WebSockets;
+using System.Text.RegularExpressions;
+using DanmuHelper.Protocol.Huya;
+using DanmuHelper.Protocol.Jce;
+using DanmuHelper.Protocol.Taf;
+
+namespace DanmuHelper.Protocol;
+
+public sealed class HuyaDanmuClient : IAsyncDisposable
+{
+    private const string MobileUserAgent =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 Mobile/15E148 Safari/604.1 Edg/91.0.4472.124";
+
+    private readonly HuyaDanmuOptions _options;
+    private readonly HttpClient _httpClient;
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private readonly ConcurrentDictionary<int, GiftInfo> _giftInfo = new();
+
+    private ClientWebSocket? _client;
+    private CancellationTokenSource? _lifetimeCts;
+    private Task? _receiveTask;
+    private Task? _heartbeatTask;
+    private HuyaRoomInfo? _roomInfo;
+    private bool _disposed;
+
+    public HuyaDanmuClient(HuyaDanmuOptions options)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        if (string.IsNullOrWhiteSpace(options.RoomId))
+        {
+            throw new ArgumentException("RoomId is required.", nameof(options));
+        }
+
+        var handler = new HttpClientHandler
+        {
+            AutomaticDecompression = DecompressionMethods.All
+        };
+        _httpClient = new HttpClient(handler)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+    }
+
+    public event Action<ChatMessage>? ChatReceived;
+
+    public event Action<GiftMessage>? GiftReceived;
+
+    public event Action<UserEnterMessage>? UserEnterReceived;
+
+    public event Action<NobleRankMessage>? NobleRankReceived;
+
+    public event Action<NobleGuardNotice>? NobleGuardNoticeReceived;
+
+    public event Action<HuyaError>? ErrorReceived;
+
+    public event Action<string>? LogReceived;
+
+    public bool IsConnected => _client?.State == WebSocketState.Open;
+
+    public async Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        if (_lifetimeCts is not null)
+        {
+            throw new InvalidOperationException("Client already started.");
+        }
+
+        _lifetimeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var token = _lifetimeCts.Token;
+
+        _roomInfo = await GetRoomInfoAsync(token).ConfigureAwait(false);
+        if (_roomInfo is null)
+        {
+            return;
+        }
+
+        _client = new ClientWebSocket();
+        _client.Options.SetRequestHeader("User-Agent", MobileUserAgent);
+
+        try
+        {
+            await _client.ConnectAsync(new Uri(_options.WsApi), token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            EmitError(1, $"websocket连接失败: {ex.Message}", ex);
+            return;
+        }
+
+        await SendInitialPacketsAsync(token).ConfigureAwait(false);
+
+        _receiveTask = Task.Run(() => ReceiveLoopAsync(_client, token), CancellationToken.None);
+        _heartbeatTask = Task.Run(() => HeartbeatLoopAsync(token), CancellationToken.None);
+    }
+
+    public async Task StopAsync(CancellationToken cancellationToken = default)
+    {
+        if (_lifetimeCts is null)
+        {
+            return;
+        }
+
+        _lifetimeCts.Cancel();
+
+        if (_client is { State: WebSocketState.Open or WebSocketState.CloseReceived })
+        {
+            try
+            {
+                await _client.CloseAsync(WebSocketCloseStatus.NormalClosure, string.Empty, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }
+
+        await WaitForTaskAsync(_receiveTask).ConfigureAwait(false);
+        await WaitForTaskAsync(_heartbeatTask).ConfigureAwait(false);
+
+        _client?.Dispose();
+        _client = null;
+        _lifetimeCts.Dispose();
+        _lifetimeCts = null;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        await StopAsync().ConfigureAwait(false);
+        _httpClient.Dispose();
+        _sendLock.Dispose();
+    }
+
+    private async Task SendInitialPacketsAsync(CancellationToken cancellationToken)
+    {
+        await TrySendWupAsync("PropsUIServer", "getPropsList", CreateGiftRequest(), cancellationToken)
+            .ConfigureAwait(false);
+        await TrySendWupAsync("liveui", "getVipBarList", CreateVipBarRequest(), cancellationToken)
+            .ConfigureAwait(false);
+        await TryRegisterChatAsync(cancellationToken).ConfigureAwait(false);
+        await TrySendWupAsync("onlineui", "OnUserEvent", CreateUserEventRequest(), cancellationToken)
+            .ConfigureAwait(false);
+        await TrySendHeartbeatAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private GetPropsListReq CreateGiftRequest()
+    {
+        return new GetPropsListReq
+        {
+            TUserId = CreateUserId(),
+            ITemplateType = (int)EClientTemplateType.TPL_MIRROR
+        };
+    }
+
+    private UserEventReq CreateUserEventRequest()
+    {
+        return new UserEventReq
+        {
+            TId = CreateUserId(0),
+            LTid = _roomInfo!.LChannelId,
+            LSid = _roomInfo.LSubChannelId,
+            LPid = _roomInfo.Yyuid,
+            EOp = 1,
+            BWatchVideo = true,
+            BAnonymous = true
+        };
+    }
+
+    private VipListReq CreateVipBarRequest()
+    {
+        return new VipListReq
+        {
+            TUserId = CreateUserId(),
+            LTid = _roomInfo!.LChannelId,
+            LSid = _roomInfo.LSubChannelId,
+            IStart = 0,
+            ICount = 20,
+            LPid = _roomInfo.Yyuid
+        };
+    }
+
+    private UserHeartBeatReq CreateHeartbeatRequest()
+    {
+        return new UserHeartBeatReq
+        {
+            TId = CreateUserId(0),
+            LTid = _roomInfo!.LChannelId,
+            LSid = _roomInfo.LSubChannelId,
+            LPid = _roomInfo.Yyuid,
+            ELineType = (int)EStreamLineType.STREAM_LINE_AL,
+            BWatchVideo = true,
+            IFps = 0,
+            IAttendee = 0,
+            ILastHeartElapseTime = 0
+        };
+    }
+
+    private UserId CreateUserId(long? uid = null)
+    {
+        return new UserId
+        {
+            LUid = uid ?? _roomInfo!.PresenterUid,
+            SHuYaUA = _options.SHuYaUA,
+            SCookie = _options.Cookies,
+            SGuid = _roomInfo!.SGuid,
+            SToken = string.Empty
+        };
+    }
+
+    private async Task TrySendWupAsync(
+        string servant,
+        string function,
+        IJceSerializable request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var wup = new Wup();
+            wup.SetServant(servant);
+            wup.SetFunc(function);
+            wup.WriteStruct("tReq", request);
+
+            var command = new WebSocketCommand
+            {
+                ICmdType = (int)EWebSocketCommandType.EWSCmd_WupReq,
+                VData = wup.Encode()
+            };
+
+            var output = new JceOutputStream();
+            command.WriteTo(output);
+            await SendRawAsync(output.ToArray(), cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            EmitError(2, ex.Message, ex);
+        }
+    }
+
+    private async Task TryRegisterChatAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var request = new WsRegisterGroupReq();
+            request.VGroupId.Value.Add($"live:{_roomInfo!.PresenterUid}");
+            request.VGroupId.Value.Add($"chat:{_roomInfo.PresenterUid}");
+
+            var requestStream = new JceOutputStream();
+            request.WriteTo(requestStream);
+
+            var command = new WebSocketCommand
+            {
+                ICmdType = (int)EWebSocketCommandType.EWSCmdC2S_RegisterGroupReq,
+                VData = requestStream.ToArray()
+            };
+
+            var output = new JceOutputStream();
+            command.WriteTo(output);
+            await SendRawAsync(output.ToArray(), cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            EmitError(2, ex.Message, ex);
+        }
+    }
+
+    private async Task TrySendHeartbeatAsync(CancellationToken cancellationToken)
+    {
+        await TrySendWupAsync("onlineui", "OnUserHeartBeat", CreateHeartbeatRequest(), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task SendRawAsync(byte[] data, CancellationToken cancellationToken)
+    {
+        var client = _client;
+        if (client is null)
+        {
+            throw new InvalidOperationException("WebSocket is not connected.");
+        }
+
+        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await client.SendAsync(data, WebSocketMessageType.Binary, true, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
+    private async Task ReceiveLoopAsync(ClientWebSocket client, CancellationToken cancellationToken)
+    {
+        var buffer = new byte[16 * 1024];
+        using var messageBuffer = new MemoryStream();
+
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested && client.State == WebSocketState.Open)
+            {
+                messageBuffer.SetLength(0);
+                WebSocketReceiveResult result;
+                do
+                {
+                    result = await client.ReceiveAsync(buffer, cancellationToken).ConfigureAwait(false);
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        EmitError(1, $"{_options.RoomId} websocket断开");
+                        return;
+                    }
+
+                    messageBuffer.Write(buffer, 0, result.Count);
+                }
+                while (!result.EndOfMessage);
+
+                if (result.MessageType is WebSocketMessageType.Binary or WebSocketMessageType.Text)
+                {
+                    HandleFrame(messageBuffer.ToArray());
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                EmitError(1, $"{_options.RoomId} websocket异常: {ex.Message}", ex);
+            }
+        }
+    }
+
+    private async Task HeartbeatLoopAsync(CancellationToken cancellationToken)
+    {
+        var interval = TimeSpan.FromSeconds(Math.Max(1, _options.HeartbeatTime));
+        using var timer = new PeriodicTimer(interval);
+
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                try
+                {
+                    await TrySendHeartbeatAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private void HandleFrame(byte[] frame)
+    {
+        try
+        {
+            var input = new JceInputStream(frame);
+            var command = new WebSocketCommand();
+            command.ReadFrom(input);
+
+            switch ((EWebSocketCommandType)command.ICmdType)
+            {
+                case EWebSocketCommandType.EWSCmd_WupRsp:
+                    HandleWupResponse(command.VData);
+                    break;
+                case EWebSocketCommandType.EWSCmdS2C_MsgPushReq:
+                    HandlePush(command.VData);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            EmitError(1, ex.Message, ex);
+        }
+    }
+
+    private void HandleWupResponse(byte[] data)
+    {
+        Wup? wup = null;
+        try
+        {
+            wup = Wup.Decode(data);
+            if (!TafMx.WupMapping.TryGetValue(wup.SFuncName, out var factory))
+            {
+                return;
+            }
+
+            if (!wup.HasKey("tRsp"))
+            {
+                EmitLog($"[WUP] {wup.SFuncName} 返回错误: {FormatStatus(wup)}");
+                return;
+            }
+
+            var message = factory();
+            wup.ReadStruct("tRsp", message);
+
+            switch (message)
+            {
+                case GetPropsListRsp props:
+                    UpdateGiftInfo(props);
+                    break;
+                case UserEventRsp userEvent:
+                    EmitLog($"[WUP] OnUserEvent tid={userEvent.LTid} sid={userEvent.LSid}");
+                    break;
+                case UserHeartBeatRsp heartBeat:
+                    if (heartBeat.IRet != 0)
+                    {
+                        EmitLog($"[WUP] OnUserHeartBeat ret={heartBeat.IRet}");
+                    }
+
+                    break;
+                case VipBarListRsp vipBar:
+                    EmitNobleRank(vipBar);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            EmitLog($"[WUP] {wup?.SFuncName ?? "unknown"} 解包失败: {ex.Message}");
+        }
+    }
+
+    private void HandlePush(byte[] data)
+    {
+        var input = new JceInputStream(data);
+        var push = new WSPushMessage();
+        push.ReadFrom(input);
+
+        if (!TafMx.UriMapping.TryGetValue(push.IUri, out var factory))
+        {
+            return;
+        }
+
+        IJceSerializable message;
+        try
+        {
+            message = factory();
+            message.ReadFrom(new JceInputStream(push.SMsg));
+        }
+        catch (Exception ex)
+        {
+            EmitLog($"[推送] uri={push.IUri} 解包失败: {ex.Message}; hex={Convert.ToHexString(push.SMsg)}");
+            return;
+        }
+
+        switch (push.IUri)
+        {
+            case 1400 when message is MessageNotice notice:
+                EmitChat(new ChatMessage(
+                    _options.RoomId,
+                    NowMilliseconds(),
+                    notice.TUserInfo.LUid.ToString(CultureInfo.InvariantCulture),
+                    notice.TUserInfo.SNickName,
+                    notice.SContent));
+                break;
+            case 6110 when message is VipEnterBanner enter:
+                EmitUserEnter(new UserEnterMessage(
+                    _options.RoomId,
+                    NowMilliseconds(),
+                    enter.LUid.ToString(CultureInfo.InvariantCulture),
+                    enter.SNickName,
+                    enter.TNobleInfo.SNobleName,
+                    enter.TNobleInfo.INobleLevel,
+                    enter.TGuardInfo.IGuardLevel));
+                break;
+            case 6501 or 6502 or 6507 when message is IHuyaGiftPacket gift:
+                EmitGift(push.IUri, gift);
+                break;
+            case 8006 when message is AttendeeCountNotice attendee:
+                EmitLog($"[在线人数] {attendee.IAttendeeCount}");
+                break;
+            case 6210 when message is VipBarListRsp vipBar:
+                EmitNobleRank(vipBar);
+                break;
+            case 6211 when message is VipBarListStatInfo stat:
+                EmitLog($"[贵族榜] 贵族/守护人数 total={stat.ITotal} totalNum={stat.ITotalNum}");
+                break;
+            case 1001 when message is NobleNotice noble:
+                EmitNobleGuardNotice(push.IUri, "贵族通知", noble.TNobleInfo, noble.SBubble);
+                break;
+            case 1002 or 1005 when message is NobleEnterNotice nobleEnter:
+                EmitNobleGuardNotice(push.IUri, "贵族进房", nobleEnter.TNobleInfo, string.Empty);
+                break;
+            case 1006 when message is NobleLevelNotice nobleLevel:
+                EmitNobleGuardNotice(push.IUri, "贵族等级变化", nobleLevel.TNobleInfo, nobleLevel.SBubble);
+                break;
+            case 1020001 when message is GuardianPresenterInfoNotice guardian:
+                EmitGuardianNotice(guardian);
+                break;
+        }
+    }
+
+    private void EmitNobleRank(VipBarListRsp vipBar)
+    {
+        var items = vipBar.VVipBarItem.Value
+            .Select(item => new NobleRankItem(
+                item.LUid.ToString(CultureInfo.InvariantCulture),
+                item.SNickName,
+                item.TNobleInfo.SNobleName,
+                item.TNobleInfo.INobleLevel,
+                item.TGuardInfo.IGuardLevel,
+                item.IUserLevel))
+            .ToList();
+
+        EmitNobleRank(new NobleRankMessage(
+            _options.RoomId,
+            NowMilliseconds(),
+            vipBar.ITotal,
+            vipBar.ITotalNum,
+            items));
+    }
+
+    private void EmitNobleGuardNotice(long uri, string kind, NobleBase? noble, string text)
+    {
+        EmitNobleGuardNotice(new NobleGuardNotice(
+            _options.RoomId,
+            NowMilliseconds(),
+            (int)uri,
+            kind,
+            noble?.LUid.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+            noble?.SNickName ?? string.Empty,
+            noble?.SName ?? string.Empty,
+            noble?.ILevel ?? 0,
+            0,
+            text));
+    }
+
+    private void EmitGuardianNotice(GuardianPresenterInfoNotice guardian)
+    {
+        var uid = guardian.LGuardianUid != 0 ? guardian.LGuardianUid : guardian.LUid;
+        var nick = string.IsNullOrEmpty(guardian.SGuardianNick) ? guardian.SNick : guardian.SGuardianNick;
+        var text = string.IsNullOrEmpty(guardian.SGuardName)
+            ? $"守护开通 {guardian.IOpenDays} 天"
+            : $"守护 {guardian.SGuardName}，开通 {guardian.IOpenDays} 天";
+
+        EmitNobleGuardNotice(new NobleGuardNotice(
+            _options.RoomId,
+            NowMilliseconds(),
+            1020001,
+            "守护开通/续费",
+            uid.ToString(CultureInfo.InvariantCulture),
+            nick,
+            string.Empty,
+            guardian.INobleLevel,
+            guardian.ILevel,
+            text));
+    }
+
+    private void UpdateGiftInfo(GetPropsListRsp response)
+    {
+        foreach (var item in response.VPropsItemList.Value)
+        {
+            var name = item.SPropsName;
+            var icon = string.Empty;
+            try
+            {
+                if (item.VPropView.Value.Count > 0)
+                {
+                    name = item.VPropView.Value[0].Name;
+                }
+
+                if (item.VPropsIdentity.Value.Count > 0)
+                {
+                    icon = item.VPropsIdentity.Value[0].SPropsWeb.Split('&')[0];
+                }
+
+                _giftInfo[item.IPropsId] = new GiftInfo(name, icon, item.IPropsYb / 100.0);
+            }
+            catch (Exception ex)
+            {
+                EmitLog($"[礼物] 解析道具 {item.IPropsId} 失败: {ex.Message}");
+            }
+        }
+    }
+
+    private void EmitGift(long uri, IHuyaGiftPacket packet)
+    {
+        var info = _giftInfo.GetValueOrDefault(packet.IItemType) ?? new GiftInfo(string.Empty, string.Empty, 0);
+        EmitGift(new GiftMessage(
+            _options.RoomId,
+            NowMilliseconds(),
+            packet.LSenderUid.ToString(CultureInfo.InvariantCulture),
+            packet.SSenderNick,
+            (int)uri,
+            packet.IItemType,
+            packet.IItemCount,
+            info.Name,
+            info.Icon,
+            info.Price,
+            packet.IItemCount * info.Price));
+    }
+
+    private async Task<HuyaRoomInfo?> GetRoomInfoAsync(CancellationToken cancellationToken)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, _options.Timeout)));
+
+        try
+        {
+            var room = Uri.EscapeDataString(_options.RoomId);
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://m.huya.com/{room}");
+            request.Headers.TryAddWithoutValidation("user-agent", MobileUserAgent);
+            request.Headers.TryAddWithoutValidation("accept-language", "zh-CN,zh;q=0.9");
+
+            using var response = await _httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+            if (response.StatusCode != HttpStatusCode.OK)
+            {
+                EmitError(0, $"获取房间{_options.RoomId}信息失败: HTTP {(int)response.StatusCode}");
+                return null;
+            }
+
+            var html = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            var presenterUidMatch = Regex.Match(html, "\"lUid\"\\s*:\\s*\"?(\\d+)\"?\\s*,\\s*\"iIsProfile\"");
+            var yyuidMatch = Regex.Match(html, "\"lYyid\"\\s*:\\s*\"?(\\d+)\"?\\s*,\\s*\"sNick\"");
+            var channelIdMatch = Regex.Match(html, "\"lChannelId\"\\s*:\\s*\"?(\\d+)\"?\\s*,\\s*\"lSubChannelId\"");
+            var subChannelIdMatch = Regex.Match(html, "\"lSubChannelId\"\\s*:\\s*\"?(\\d+)\"?\\s*,\\s*\"lPresenterUid\"");
+
+            if (!presenterUidMatch.Success || !yyuidMatch.Success)
+            {
+                EmitError(0, $"无法解析房间{_options.RoomId}信息");
+                return null;
+            }
+
+            if (!channelIdMatch.Success)
+            {
+                EmitError(0, $"房间{_options.RoomId}不存在或已停播");
+                return null;
+            }
+
+            return new HuyaRoomInfo(
+                long.Parse(presenterUidMatch.Groups[1].Value, CultureInfo.InvariantCulture),
+                long.Parse(channelIdMatch.Groups[1].Value, CultureInfo.InvariantCulture),
+                subChannelIdMatch.Success
+                    ? long.Parse(subChannelIdMatch.Groups[1].Value, CultureInfo.InvariantCulture)
+                    : 0,
+                long.Parse(yyuidMatch.Groups[1].Value, CultureInfo.InvariantCulture),
+                string.Empty);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            EmitError(0, $"获取房间{_options.RoomId}信息超时");
+            return null;
+        }
+        catch (Exception ex)
+        {
+            EmitError(0, $"获取房间{_options.RoomId}信息失败: {ex.Message}", ex);
+            return null;
+        }
+    }
+
+    private static string FormatStatus(Wup wup)
+    {
+        if (wup.Status.Value.TryGetValue("STATUS_RESULT_DESC", out var description))
+        {
+            return description;
+        }
+
+        if (wup.Status.Value.TryGetValue("message", out var message))
+        {
+            return message;
+        }
+
+        return string.Join(", ", wup.Status.Value.Select(pair => $"{pair.Key}={pair.Value}"));
+    }
+
+    private static long NowMilliseconds() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    private static async Task WaitForTaskAsync(Task? task)
+    {
+        if (task is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private void EmitChat(ChatMessage message)
+    {
+        _options.OnChat?.Invoke(message);
+        ChatReceived?.Invoke(message);
+    }
+
+    private void EmitGift(GiftMessage message)
+    {
+        _options.OnGift?.Invoke(message);
+        GiftReceived?.Invoke(message);
+    }
+
+    private void EmitUserEnter(UserEnterMessage message)
+    {
+        _options.OnUserEnter?.Invoke(message);
+        UserEnterReceived?.Invoke(message);
+    }
+
+    private void EmitNobleRank(NobleRankMessage message)
+    {
+        _options.OnNobleRank?.Invoke(message);
+        NobleRankReceived?.Invoke(message);
+    }
+
+    private void EmitNobleGuardNotice(NobleGuardNotice message)
+    {
+        _options.OnNobleGuardNotice?.Invoke(message);
+        NobleGuardNoticeReceived?.Invoke(message);
+    }
+
+    private void EmitError(int type, string message, Exception? exception = null)
+    {
+        var error = new HuyaError(type, message, exception);
+        _options.OnError?.Invoke(error);
+        ErrorReceived?.Invoke(error);
+    }
+
+    private void EmitLog(string message)
+    {
+        _options.OnLog?.Invoke(message);
+        LogReceived?.Invoke(message);
+    }
+
+    private void ThrowIfDisposed()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+    }
+
+    private sealed record HuyaRoomInfo(
+        long PresenterUid,
+        long LChannelId,
+        long LSubChannelId,
+        long Yyuid,
+        string SGuid);
+
+    private sealed record GiftInfo(string Name, string Icon, double Price);
+}
