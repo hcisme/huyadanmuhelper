@@ -326,8 +326,7 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
                     }
 
                     messageBuffer.Write(buffer, 0, result.Count);
-                }
-                while (!result.EndOfMessage);
+                } while (!result.EndOfMessage);
 
                 if (result.MessageType is WebSocketMessageType.Binary or WebSocketMessageType.Text)
                 {
@@ -467,12 +466,18 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
         switch (push.IUri)
         {
             case 1400 when message is MessageNotice notice:
+                var ground = notice.TBulletFormat.TBorderGroundFormat;
                 EmitChat(new ChatMessage(
                     _options.RoomId,
                     NowMilliseconds(),
                     notice.TUserInfo.LUid.ToString(CultureInfo.InvariantCulture),
                     notice.TUserInfo.SNickName,
-                    notice.SContent));
+                    notice.SContent,
+                    notice.TUserInfo.INobleLevel,
+                    ground.IEnableUse != 0,
+                    ground.IGroundColour,
+                    ground.IGroundColourDiaphaneity)
+                );
                 break;
             case 6110 when message is VipEnterBanner enter:
                 EmitUserEnter(new UserEnterMessage(
@@ -634,7 +639,8 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
             var presenterUidMatch = Regex.Match(html, "\"lUid\"\\s*:\\s*\"?(\\d+)\"?\\s*,\\s*\"iIsProfile\"");
             var yyuidMatch = Regex.Match(html, "\"lYyid\"\\s*:\\s*\"?(\\d+)\"?\\s*,\\s*\"sNick\"");
             var channelIdMatch = Regex.Match(html, "\"lChannelId\"\\s*:\\s*\"?(\\d+)\"?\\s*,\\s*\"lSubChannelId\"");
-            var subChannelIdMatch = Regex.Match(html, "\"lSubChannelId\"\\s*:\\s*\"?(\\d+)\"?\\s*,\\s*\"lPresenterUid\"");
+            var subChannelIdMatch =
+                Regex.Match(html, "\"lSubChannelId\"\\s*:\\s*\"?(\\d+)\"?\\s*,\\s*\"lPresenterUid\"");
 
             if (!presenterUidMatch.Success || !yyuidMatch.Success)
             {

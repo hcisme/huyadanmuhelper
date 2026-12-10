@@ -9,4 +9,10 @@ public enum DanmuLineKind
     System
 }
 
-public sealed record DanmuLine(string NickName, string Text, DanmuLineKind Kind = DanmuLineKind.Chat);
+public sealed record DanmuLine(
+    string NickName,
+    string Text,
+    DanmuLineKind Kind = DanmuLineKind.Chat,
+    int NobleLevel = 0,
+    uint? BackgroundColor = null
+);

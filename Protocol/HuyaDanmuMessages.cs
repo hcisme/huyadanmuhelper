@@ -5,7 +5,11 @@ public sealed record ChatMessage(
     long Timestamp,
     string Uid,
     string NickName,
-    string Text);
+    string Text,
+    int NobleLevel = 0,
+    bool UseGroundColor = false,
+    int GroundColor = -1,
+    int GroundAlpha = 100);
 
 public sealed record GiftMessage(
     string RoomId,

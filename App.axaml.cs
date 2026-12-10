@@ -78,7 +78,16 @@ public partial class App : Application
         client.ChatReceived += message =>
         {
             if (!ReferenceEquals(_huyaClient, client)) return;
-            Dispatcher.UIThread.Post(() => PushDanmu(message.NickName, message.Text));
+            var background = message.UseGroundColor
+                ? ToArgb(message.GroundColor, message.GroundAlpha)
+                : null;
+            Dispatcher.UIThread.Post(() => PushDanmu(
+                message.NickName,
+                message.Text,
+                DanmuLineKind.Chat,
+                message.NobleLevel,
+                background)
+            );
         };
 
         client.GiftReceived += message =>
@@ -147,10 +156,25 @@ public partial class App : Application
         // Dispatcher.UIThread.Post(() => PushDanmu("虎牙", message, DanmuLineKind.System));
     }
 
-    private void PushDanmu(string nickName, string text, DanmuLineKind kind = DanmuLineKind.Chat)
+    private void PushDanmu(
+        string nickName,
+        string text,
+        DanmuLineKind kind = DanmuLineKind.Chat,
+        int nobleLevel = 0,
+        uint? backgroundColor = null)
     {
         if (!IsKindVisible(kind)) return;
-        (_danmuOverlay ??= new DanmuOverlayWindow()).Push(new DanmuLine(nickName, text, kind));
+        (_danmuOverlay ??= new DanmuOverlayWindow()).Push(
+            new DanmuLine(nickName, text, kind, nobleLevel, backgroundColor)
+        );
+    }
+
+    private static uint? ToArgb(int rgb, int alphaPercent)
+    {
+        if (rgb < 0) return null;
+
+        var alpha = (uint)Math.Clamp(alphaPercent, 0, 100) * 255u / 100u;
+        return (alpha << 24) | ((uint)rgb & 0xFFFFFFu);
     }
 
     public void ApplySettings()
