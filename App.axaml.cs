@@ -18,6 +18,7 @@ public partial class App : Application
     private static readonly TimeSpan EnterCooldown = TimeSpan.FromSeconds(2);
 
     private readonly AppSettingsService _settingsService = new();
+    public AppSettingsService SettingsService => _settingsService;
     private readonly SemaphoreSlim _huyaSyncLock = new(1, 1);
 
     private TrayService? _trayService;
@@ -27,7 +28,6 @@ public partial class App : Application
     private HuyaDanmuClient? _huyaClient;
     private string? _huyaRoomId;
     private DateTime _lastEnterShownAt;
-    private bool _huyaErrorShown;
 
     public override void Initialize()
     {
@@ -42,9 +42,11 @@ public partial class App : Application
 
             _settingsService.Load();
 
-            var appName = Assembly.GetExecutingAssembly().GetName().Name ?? AppConstant.AppName;
             _trayService = new TrayService();
-            _trayService.Initialize(appName, ShowTrayMenu);
+            _trayService.Initialize(
+                Assembly.GetExecutingAssembly().GetName().Name ?? AppConstant.AppName,
+                ShowTrayMenu
+            );
             AppDomain.CurrentDomain.ProcessExit += (_, _) => _trayService?.Dispose();
 
             _trayMenuWindow = TrayMenuWindow.CreateWarmedUp();
@@ -62,7 +64,6 @@ public partial class App : Application
     {
         roomId = string.IsNullOrWhiteSpace(roomId) ? null : roomId.Trim();
         _huyaRoomId = roomId;
-        _huyaErrorShown = false;
         _lastEnterShownAt = default;
 
         if (string.IsNullOrWhiteSpace(roomId))
@@ -71,10 +72,7 @@ public partial class App : Application
             return;
         }
 
-        var client = new HuyaDanmuClient(new HuyaDanmuOptions
-        {
-            RoomId = roomId
-        });
+        var client = new HuyaDanmuClient(new HuyaDanmuOptions { RoomId = roomId });
         _huyaClient = client;
 
         client.ChatReceived += message =>
@@ -130,8 +128,7 @@ public partial class App : Application
 
             if (client.IsConnected)
             {
-                Dispatcher.UIThread.Post(() =>
-                    PushDanmu("虎牙", $"{roomId} 已连接", DanmuLineKind.System));
+                Dispatcher.UIThread.Post(() => PushDanmu("虎牙", $"{roomId} 已连接", DanmuLineKind.System));
             }
             else
             {
@@ -146,29 +143,19 @@ public partial class App : Application
 
     private void ReportHuyaError(string message)
     {
-        Trace.WriteLine($"[Huya] {message}");
-        if (_huyaErrorShown) return;
-
-        _huyaErrorShown = true;
-        Dispatcher.UIThread.Post(() => PushDanmu("虎牙", message, DanmuLineKind.System));
+        // Trace.WriteLine($"[Huya] {message}");
+        // Dispatcher.UIThread.Post(() => PushDanmu("虎牙", message, DanmuLineKind.System));
     }
 
-    public AppSettingsService SettingsService => _settingsService;
-
-    public void PushDanmu(string nickName, string text, DanmuLineKind kind = DanmuLineKind.Chat)
+    private void PushDanmu(string nickName, string text, DanmuLineKind kind = DanmuLineKind.Chat)
     {
         if (!IsKindVisible(kind)) return;
-
         (_danmuOverlay ??= new DanmuOverlayWindow()).Push(new DanmuLine(nickName, text, kind));
     }
 
     public void ApplySettings()
     {
-        if (_danmuOverlay is not null)
-        {
-            _danmuOverlay.Speed = _settingsService.Settings.DanmakuSpeed;
-        }
-
+        _danmuOverlay?.Speed = _settingsService.Settings.DanmakuSpeed;
         _ = SyncHuyaClientWithSettingsAsync();
     }
 

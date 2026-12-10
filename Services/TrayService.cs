@@ -44,7 +44,7 @@ public sealed partial class TrayService
             using var stream = typeof(TrayService).Assembly.GetManifestResourceStream(TrayIconResourceName);
             if (stream is not null)
             {
-                var size = WinForms.SystemInformation.SmallIconSize;
+                var size = SystemInformation.SmallIconSize;
                 return new Icon(stream, size.Width, size.Height);
             }
         }
@@ -66,6 +66,17 @@ public sealed partial class TrayService
         }
     }
 
+    private void OnMouseClick(object? sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Right) return;
+        if (_showMenuAt is null) return;
+
+        if (GetCursorPos(out var point))
+        {
+            _showMenuAt(point.X, point.Y);
+        }
+    }
+
     public void Dispose()
     {
         lock (_disposeLock)
@@ -80,16 +91,5 @@ public sealed partial class TrayService
         _notifyIcon.MouseClick -= OnMouseClick;
         _notifyIcon.Dispose();
         _notifyIcon = null;
-    }
-
-    private void OnMouseClick(object? sender, MouseEventArgs e)
-    {
-        if (e.Button != MouseButtons.Right) return;
-        if (_showMenuAt is null) return;
-
-        if (GetCursorPos(out var point))
-        {
-            _showMenuAt(point.X, point.Y);
-        }
     }
 }

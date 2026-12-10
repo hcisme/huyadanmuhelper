@@ -20,10 +20,10 @@ public partial class DanmuOverlayWindow : Window
     private const double LaneSpacing = 8;
     private const double LaneStep = LaneHeight + LaneSpacing;
     private const double BandHeight = LaneTop + (LaneCount - 1) * LaneStep + LaneHeight;
-    public double Speed { get; set; } = 220;
+    public double Speed { get; set; } = 120;
     private const double LaneGap = 24;
     private const double SpawnGap = 8;
-    private const int MaxQueued = 50;
+    private const int MaxQueued = 100;
 
     private const int GWL_EXSTYLE = -20;
     private const long WS_EX_TRANSPARENT = 0x00000020L;
@@ -44,7 +44,7 @@ public partial class DanmuOverlayWindow : Window
 
     private readonly Canvas _canvas;
     private readonly DispatcherTimer _hideTimer;
-    private readonly List<MovingDanmaku> _moving = new();
+    private readonly List<MovingDanmaku> _moving = [];
     private readonly Queue<DanmuLine> _pending = new();
     private readonly DateTime[] _laneFreeAt = new DateTime[LaneCount];
     private int _nextLane;
@@ -56,7 +56,8 @@ public partial class DanmuOverlayWindow : Window
 
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+    private static partial bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy,
+        uint uFlags);
 
     [LibraryImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
     private static partial IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
@@ -216,13 +217,7 @@ public partial class DanmuOverlayWindow : Window
         Canvas.SetLeft(item, 0);
         Canvas.SetTop(item, LaneTop + lane * LaneStep);
 
-        _moving.Add(new MovingDanmaku
-        {
-            Control = item,
-            Transform = transform,
-            Width = width,
-            X = startX
-        });
+        _moving.Add(new MovingDanmaku { Control = item, Transform = transform, Width = width, X = startX });
 
         _laneFreeAt[lane] = DateTime.UtcNow + TimeSpan.FromSeconds((width + LaneGap) / Speed);
     }
@@ -294,8 +289,7 @@ public partial class DanmuOverlayWindow : Window
         SetWindowPos(handle.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
-    private static string NormalizeText(string text)
-        => text.Replace("\r", " ").Replace("\n", " ");
+    private static string NormalizeText(string text) => text.Replace("\r", " ").Replace("\n", " ");
 
     private static IBrush GetNickBrush(DanmuLineKind kind) => kind switch
     {
