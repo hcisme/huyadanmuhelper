@@ -14,16 +14,19 @@ namespace DanmuHelper.Views;
 
 public partial class DanmuOverlayWindow : Window
 {
-    private const int LaneCount = 5;
-    private const double LaneTop = 40;
-    private const double LaneHeight = 38;
-    private const double LaneSpacing = 8;
-    private const double LaneStep = LaneHeight + LaneSpacing;
-    private const double BandHeight = LaneTop + (LaneCount - 1) * LaneStep + LaneHeight;
-    public double Speed { get; set; } = 120;
+    private const int LaneCount = 5; // 普通弹幕轨道数，进房轨道单独一行
+    private const double EnterLaneTop = 40; // 进房轨道顶部距窗口上沿（px）
+    private const double LaneHeight = 38; // 单条轨道高度（px）
+    private const double LaneSpacing = 8; // 相邻轨道垂直间距（px）
+    private const double LaneStep = LaneHeight + LaneSpacing; // 相邻轨道顶部的垂直步长（px）
+    private const double LaneTop = EnterLaneTop + LaneStep; // 第一条普通轨道的顶部偏移（px）
+    private const double BandHeight = LaneTop + (LaneCount - 1) * LaneStep + LaneHeight; // 弹幕带总高度（px）
+    public double Speed { get; set; } = AppSettings.DefaultDanmakuSpeed;
     private const double LaneGap = 24;
     private const double SpawnGap = 8;
     private const int MaxQueued = 100;
+    private const int MaxEnterQueued = 20;
+    private const int EnterLane = -1;
 
     private const int GWL_EXSTYLE = -20;
     private const long WS_EX_TRANSPARENT = 0x00000020L;
@@ -46,10 +49,14 @@ public partial class DanmuOverlayWindow : Window
     private readonly DispatcherTimer _hideTimer;
     private readonly List<MovingDanmaku> _moving = [];
     private readonly Queue<DanmuLine> _pending = new();
+    private readonly Queue<DanmuLine> _pendingEnter = new();
     private readonly DateTime[] _laneFreeAt = new DateTime[LaneCount];
+    private DateTime _enterFreeAt;
     private int _nextLane;
     private TimeSpan? _lastFrameTime;
     private bool _animationLoopRunning;
+
+    private bool HasWork => _moving.Count > 0 || _pending.Count > 0 || _pendingEnter.Count > 0;
 
     [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
     private static partial IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
@@ -92,10 +99,12 @@ public partial class DanmuOverlayWindow : Window
             Show();
         }
 
-        _pending.Enqueue(line);
-        while (_pending.Count > MaxQueued)
+        var queue = line.Kind == DanmuLineKind.Enter ? _pendingEnter : _pending;
+        var limit = line.Kind == DanmuLineKind.Enter ? MaxEnterQueued : MaxQueued;
+        queue.Enqueue(line);
+        while (queue.Count > limit)
         {
-            _pending.Dequeue();
+            queue.Dequeue();
         }
 
         TryDispatch();
@@ -113,6 +122,7 @@ public partial class DanmuOverlayWindow : Window
 
         _hideTimer.Stop();
         _pending.Clear();
+        _pendingEnter.Clear();
 
         foreach (var item in _moving)
         {
@@ -121,6 +131,7 @@ public partial class DanmuOverlayWindow : Window
 
         _moving.Clear();
         Array.Clear(_laneFreeAt, 0, _laneFreeAt.Length);
+        _enterFreeAt = default;
         _nextLane = 0;
         _lastFrameTime = null;
         Hide();
@@ -137,7 +148,7 @@ public partial class DanmuOverlayWindow : Window
 
     private void OnAnimationFrame(TimeSpan timestamp)
     {
-        if (_moving.Count == 0 && _pending.Count == 0)
+        if (!HasWork)
         {
             StopAnimationLoop();
             return;
@@ -163,7 +174,7 @@ public partial class DanmuOverlayWindow : Window
 
         TryDispatch();
 
-        if (_moving.Count == 0 && _pending.Count == 0)
+        if (!HasWork)
         {
             StopAnimationLoop();
             return;
@@ -180,6 +191,11 @@ public partial class DanmuOverlayWindow : Window
 
     private void TryDispatch()
     {
+        if (_pendingEnter.Count > 0 && DateTime.UtcNow >= _enterFreeAt)
+        {
+            Spawn(_pendingEnter.Dequeue(), EnterLane);
+        }
+
         var now = DateTime.UtcNow;
 
         while (_pending.Count > 0)
@@ -215,11 +231,19 @@ public partial class DanmuOverlayWindow : Window
 
         item.RenderTransform = transform;
         Canvas.SetLeft(item, 0);
-        Canvas.SetTop(item, LaneTop + lane * LaneStep);
+        Canvas.SetTop(item, lane == EnterLane ? EnterLaneTop : LaneTop + lane * LaneStep);
 
         _moving.Add(new MovingDanmaku { Control = item, Transform = transform, Width = width, X = startX });
 
-        _laneFreeAt[lane] = DateTime.UtcNow + TimeSpan.FromSeconds((width + LaneGap) / Speed);
+        var freeAt = DateTime.UtcNow + TimeSpan.FromSeconds((width + LaneGap) / Speed);
+        if (lane == EnterLane)
+        {
+            _enterFreeAt = freeAt;
+        }
+        else
+        {
+            _laneFreeAt[lane] = freeAt;
+        }
     }
 
     private Border CreateItem(DanmuLine line)
@@ -249,11 +273,10 @@ public partial class DanmuOverlayWindow : Window
     private void HideWhenIdle()
     {
         _hideTimer.Stop();
-        if (_moving.Count == 0 && _pending.Count == 0)
-        {
-            _animationLoopRunning = false;
-            Hide();
-        }
+        if (HasWork) return;
+        
+        _animationLoopRunning = false;
+        Hide();
     }
 
     private void UpdateWindowBounds()
