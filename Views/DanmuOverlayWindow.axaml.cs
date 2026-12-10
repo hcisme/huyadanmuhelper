@@ -102,6 +102,29 @@ public partial class DanmuOverlayWindow : Window
         StartAnimationLoop();
     }
 
+    public void Clear()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(Clear);
+            return;
+        }
+
+        _hideTimer.Stop();
+        _pending.Clear();
+
+        foreach (var item in _moving)
+        {
+            _canvas.Children.Remove(item.Control);
+        }
+
+        _moving.Clear();
+        Array.Clear(_laneFreeAt, 0, _laneFreeAt.Length);
+        _nextLane = 0;
+        _lastFrameTime = null;
+        Hide();
+    }
+
     private void StartAnimationLoop()
     {
         if (_animationLoopRunning && IsVisible) return;

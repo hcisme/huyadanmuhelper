@@ -204,19 +204,20 @@ public partial class App : Application
                 ? null
                 : _settingsService.Settings.RoomId.Trim();
 
+            if (desiredRoomId is null)
+            {
+                await StopHuyaClientAsync();
+                _danmuOverlay?.Clear();
+                return;
+            }
+
             if (string.Equals(_huyaRoomId, desiredRoomId, StringComparison.Ordinal))
             {
                 return;
             }
 
             await StopHuyaClientAsync();
-
-            if (desiredRoomId is null)
-            {
-                Dispatcher.UIThread.Post(() =>
-                    PushDanmu("虎牙", "已断开直播间", DanmuLineKind.System));
-                return;
-            }
+            _danmuOverlay?.Clear();
 
             await StartHuyaClientAsync(desiredRoomId);
         }
