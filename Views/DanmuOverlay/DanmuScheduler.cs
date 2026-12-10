@@ -5,9 +5,9 @@ namespace DanmuHelper.Views.DanmuOverlay;
 internal sealed class DanmuScheduler
 {
     // 各队列上限，超限时丢最旧的一条
-    private const int MaxRegularQueued = 100;
-    private const int MaxEnterQueued = 20;
-    private const int MaxNobleQueued = 50;
+    private const int MaxRegularQueued = 80;
+    private const int MaxEnterQueued = 10;
+    private const int MaxNobleQueued = 25;
 
     // 公爵及以上聊天的等级门槛
     private const int NobleChatLevel = 4;
