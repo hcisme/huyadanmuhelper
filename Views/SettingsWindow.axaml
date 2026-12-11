@@ -107,6 +107,24 @@
                 <TextBlock Text="数值越大，弹幕从右向左滚动的速度越快。"
                            Classes="hint"
                            Margin="96,0,0,0" />
+                <Grid ColumnDefinitions="96,*,52">
+                    <TextBlock Text="弹幕大小" Classes="rowLabel" />
+                    <Slider Name="ScaleSlider"
+                            Grid.Column="1"
+                            TickFrequency="0.05"
+                            IsSnapToTickEnabled="True"
+                            VerticalAlignment="Center"
+                            ValueChanged="ScaleSlider_ValueChanged" />
+                    <TextBlock Name="ScaleValueText"
+                               Grid.Column="2"
+                               HorizontalAlignment="Right"
+                               VerticalAlignment="Center"
+                               FontWeight="SemiBold"
+                               Foreground="#1F2329" />
+                </Grid>
+                <TextBlock Text="同时调整字体、行高和间距，100% 为默认大小。"
+                           Classes="hint"
+                           Margin="96,0,0,0" />
             </StackPanel>
         </Border>
 

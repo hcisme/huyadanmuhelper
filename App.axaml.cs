@@ -51,7 +51,11 @@ public partial class App : Application
 
             _trayMenuWindow = TrayMenuWindow.CreateWarmedUp();
 
-            _danmuOverlay = new DanmuOverlayWindow { Speed = _settingsService.Settings.DanmakuSpeed };
+            _danmuOverlay = new DanmuOverlayWindow
+            {
+                Speed = _settingsService.Settings.DanmakuSpeed,
+                Scale = _settingsService.Settings.DanmakuScale
+            };
             _danmuOverlay.WarmUp();
 
             _ = StartHuyaClientAsync(_settingsService.Settings.RoomId);
@@ -182,6 +186,7 @@ public partial class App : Application
     public void ApplySettings()
     {
         _danmuOverlay?.Speed = _settingsService.Settings.DanmakuSpeed;
+        _danmuOverlay?.Scale = _settingsService.Settings.DanmakuScale;
         _ = SyncHuyaClientWithSettingsAsync();
     }
 

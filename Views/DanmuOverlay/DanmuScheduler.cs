@@ -53,16 +53,16 @@ internal sealed class DanmuScheduler
     }
 
     /// <summary>把等待中的弹幕放到空闲轨道；spawn 返回宽度，用于计算轨道下次可用的时间。</summary>
-    public void Dispatch(DateTime now, double speed, Func<DanmuLine, int, double> spawn)
+    public void Dispatch(DateTime now, double speed, DanmuLayout layout, Func<DanmuLine, int, double> spawn)
     {
         if (_enter.Count > 0 && now >= _enterFreeAt)
         {
-            _enterFreeAt = now + OccupiedFor(spawn(_enter.Dequeue(), DanmuLayout.EnterLane), speed);
+            _enterFreeAt = now + OccupiedFor(spawn(_enter.Dequeue(), DanmuLayout.EnterLane), speed, layout);
         }
 
         if (_noble.Count > 0 && now >= _nobleFreeAt)
         {
-            _nobleFreeAt = now + OccupiedFor(spawn(_noble.Dequeue(), DanmuLayout.NobleLane), speed);
+            _nobleFreeAt = now + OccupiedFor(spawn(_noble.Dequeue(), DanmuLayout.NobleLane), speed, layout);
         }
 
         while (_regular.Count > 0)
@@ -71,7 +71,7 @@ internal sealed class DanmuScheduler
             if (lane < 0) break;
 
             _nextLane = (lane + 1) % DanmuLayout.RegularLaneCount;
-            _laneFreeAt[lane] = now + OccupiedFor(spawn(_regular.Dequeue(), lane), speed);
+            _laneFreeAt[lane] = now + OccupiedFor(spawn(_regular.Dequeue(), lane), speed, layout);
         }
     }
 
@@ -91,8 +91,8 @@ internal sealed class DanmuScheduler
     }
 
     /// <summary>按弹幕宽度和当前速度计算轨道需要占用的时长。</summary>
-    private static TimeSpan OccupiedFor(double width, double speed)
-        => TimeSpan.FromSeconds((width + DanmuLayout.LaneGap) / speed);
+    private static TimeSpan OccupiedFor(double width, double speed, DanmuLayout layout)
+        => TimeSpan.FromSeconds((width + layout.LaneGap) / speed);
 
     /// <summary>清空所有队列和轨道冷却状态。</summary>
     public void Clear()

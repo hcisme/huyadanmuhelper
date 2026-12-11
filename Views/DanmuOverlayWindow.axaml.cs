@@ -15,10 +15,31 @@ public partial class DanmuOverlayWindow : Window
     private readonly DispatcherTimer _hideTimer;
     private readonly DanmuScheduler _scheduler = new();
     private readonly List<MovingDanmaku> _moving = [];
+    private DanmuLayout _layout = new(AppSettings.DefaultDanmakuScale);
     private TimeSpan? _lastFrameTime;
     private bool _animationLoopRunning;
+    private double _scale = AppSettings.DefaultDanmakuScale;
 
     public double Speed { get; set; } = AppSettings.EffectiveDefaultDanmakuSpeed;
+
+    public double Scale
+    {
+        get => _scale;
+        set
+        {
+            var normalized = Math.Clamp(value, AppSettings.MinDanmakuScale, AppSettings.MaxDanmakuScale);
+            if (Math.Abs(_scale - normalized) < 0.001) return;
+
+            _scale = normalized;
+            _layout = new DanmuLayout(normalized);
+            if (IsVisible)
+            {
+                Clear();
+            }
+
+            UpdateWindowBounds();
+        }
+    }
 
     private bool HasWork => _moving.Count > 0 || _scheduler.HasPending;
 
@@ -53,7 +74,7 @@ public partial class DanmuOverlayWindow : Window
         }
 
         _scheduler.Enqueue(line);
-        _scheduler.Dispatch(DateTime.UtcNow, Speed, Spawn);
+        _scheduler.Dispatch(DateTime.UtcNow, Speed, _layout, Spawn);
         EnsureTopmost();
         StartAnimationLoop();
     }
@@ -76,7 +97,14 @@ public partial class DanmuOverlayWindow : Window
 
         _moving.Clear();
         _lastFrameTime = null;
-        Hide();
+
+        // 透明窗口直接 Hide 会保留上一帧，先渲染空画布再隐藏，避免下次 Show 闪出旧弹幕。
+        _canvas.InvalidateVisual();
+
+        if (IsVisible)
+        {
+            _hideTimer.Start();
+        }
     }
 
     private void StartAnimationLoop()
@@ -102,7 +130,7 @@ public partial class DanmuOverlayWindow : Window
         _lastFrameTime = timestamp;
 
         MoveItems(deltaSeconds);
-        _scheduler.Dispatch(DateTime.UtcNow, Speed, Spawn);
+        _scheduler.Dispatch(DateTime.UtcNow, Speed, _layout, Spawn);
 
         if (!HasWork)
         {
@@ -137,18 +165,18 @@ public partial class DanmuOverlayWindow : Window
 
     private double Spawn(DanmuLine line, int lane)
     {
-        var item = DanmuItemFactory.Create(line, Width);
+        var item = DanmuItemFactory.Create(line, Width, _scale);
         _canvas.Children.Add(item);
         item.Measure(Size.Infinity);
 
         var width = Math.Max(1, item.DesiredSize.Width);
         var canvasWidth = _canvas.Bounds.Width > 0 ? _canvas.Bounds.Width : Width;
-        var startX = canvasWidth + DanmuLayout.SpawnGap;
+        var startX = canvasWidth + _layout.SpawnGap;
         var transform = new TranslateTransform(startX, 0);
 
         item.RenderTransform = transform;
         Canvas.SetLeft(item, 0);
-        Canvas.SetTop(item, DanmuLayout.GetTop(lane));
+        Canvas.SetTop(item, _layout.GetTop(lane));
 
         _moving.Add(new MovingDanmaku { Control = item, Transform = transform, Width = width, X = startX });
         return width;
@@ -172,7 +200,7 @@ public partial class DanmuOverlayWindow : Window
         var area = screen.WorkingArea;
 
         Width = area.Width / scaling;
-        Height = DanmuLayout.BandHeight;
+        Height = _layout.BandHeight;
         Position = new PixelPoint(area.X, area.Y);
     }
 

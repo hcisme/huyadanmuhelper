@@ -24,26 +24,31 @@ internal static class DanmuItemFactory
     // 1-3 级服务端不下发背景色，使用图片取样的等级色；4/5 级优先使用服务端实测色
     private static readonly SolidColorBrush[] NobleBubbleBrushes =
     [
-        new SolidColorBrush(Color.Parse("#CC95280C")),
-        new SolidColorBrush(Color.Parse("#CC14CB36")),
-        new SolidColorBrush(Color.Parse("#CC2067D8")),
-        new SolidColorBrush(Color.Parse("#CCFF3434")),
-        new SolidColorBrush(Color.Parse("#CC8145FF")),
-        new SolidColorBrush(Color.Parse("#CCFF7A00")),
-        new SolidColorBrush(Color.Parse("#CCFFC24A"))
+        new(Color.Parse("#CC95280C")),
+        new(Color.Parse("#CC14CB36")),
+        new(Color.Parse("#CC2067D8")),
+        new(Color.Parse("#CCFF3434")),
+        new(Color.Parse("#CC8145FF")),
+        new(Color.Parse("#CCFF7A00")),
+        new(Color.Parse("#CCFFC24A"))
     ];
 
-    /// <summary>根据弹幕数据创建一条带昵称、正文和气泡背景的控件。</summary>
-    public static Border Create(DanmuLine line, double viewportWidth)
+    /// <summary>根据弹幕数据和界面缩放值创建一条带昵称、正文和气泡背景的控件。</summary>
+    public static Border Create(DanmuLine line, double viewportWidth, double scale)
     {
+        var fontSize = Math.Round(20 * scale, 1);
+        var paddingX = Math.Round(10 * scale, 1);
+        var paddingY = Math.Round(3 * scale, 1);
+        var cornerRadius = Math.Round(6 * scale, 1);
+
         var text = new TextBlock
         {
             FontFamily = new FontFamily("Microsoft YaHei UI"),
-            FontSize = 20,
+            FontSize = fontSize,
             FontWeight = FontWeight.Bold,
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1,
-            MaxWidth = Math.Max(200, viewportWidth * 0.65)
+            MaxWidth = Math.Max(200 * scale, viewportWidth * 0.65)
         };
 
         text.Inlines!.Add(new Run { Text = $"{line.NickName}：", Foreground = GetNickBrush(line) });
@@ -52,8 +57,8 @@ internal static class DanmuItemFactory
         return new Border
         {
             Background = GetBubbleBrush(line),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(10, 3),
+            CornerRadius = new CornerRadius(cornerRadius),
+            Padding = new Thickness(paddingX, paddingY),
             Child = text
         };
     }

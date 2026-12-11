@@ -9,7 +9,7 @@ namespace DanmuHelper.Views;
 public partial class SettingsWindow : Window
 {
     private readonly AppSettingsService _settingsService;
-    private bool _initialized;
+    private readonly bool _initialized;
 
     public SettingsWindow() : this((Avalonia.Application.Current as App)?.SettingsService ?? new AppSettingsService())
     {
@@ -22,9 +22,15 @@ public partial class SettingsWindow : Window
 
         var settings = settingsService.Settings;
         RoomIdBox.Text = settings.RoomId ?? string.Empty;
+        
         SpeedSlider.Minimum = AppSettings.MinDanmakuSpeed;
         SpeedSlider.Maximum = AppSettings.MaxDanmakuSpeed;
         SpeedSlider.Value = settings.DanmakuSpeed;
+        
+        ScaleSlider.Minimum = AppSettings.MinDanmakuScale;
+        ScaleSlider.Maximum = AppSettings.MaxDanmakuScale;
+        ScaleSlider.Value = settings.DanmakuScale;
+        
         ShowChatToggle.IsChecked = settings.ShowChat;
         ShowGiftToggle.IsChecked = settings.ShowGift;
         ShowUserEnterToggle.IsChecked = settings.ShowUserEnter;
@@ -33,6 +39,7 @@ public partial class SettingsWindow : Window
 
         _initialized = true;
         UpdateSpeedLabel(SpeedSlider.Value);
+        UpdateScaleLabel(ScaleSlider.Value);
     }
 
     private void SpeedSlider_ValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
@@ -46,6 +53,19 @@ public partial class SettingsWindow : Window
     private void UpdateSpeedLabel(double value)
     {
         SpeedValueText.Text = Math.Round(value).ToString("0");
+    }
+
+    private void ScaleSlider_ValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_initialized)
+        {
+            UpdateScaleLabel(e.NewValue);
+        }
+    }
+
+    private void UpdateScaleLabel(double value)
+    {
+        ScaleValueText.Text = Math.Round(value * 100).ToString("0") + "%";
     }
 
     private void Cancel_Click(object? sender, RoutedEventArgs e)
@@ -67,6 +87,7 @@ public partial class SettingsWindow : Window
         {
             RoomId = roomId,
             DanmakuSpeed = SpeedSlider.Value,
+            DanmakuScale = ScaleSlider.Value,
             ShowChat = ShowChatToggle.IsChecked == true,
             ShowGift = ShowGiftToggle.IsChecked == true,
             ShowUserEnter = ShowUserEnterToggle.IsChecked == true,
