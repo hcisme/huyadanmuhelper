@@ -60,6 +60,8 @@
         </Style>
     </Window.Styles>
 
+    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
     <StackPanel Margin="24" Spacing="16">
         <StackPanel Spacing="4">
             <TextBlock Text="设置" FontSize="24" FontWeight="SemiBold" Foreground="#1F2329" />
@@ -178,4 +180,5 @@
                     Click="Ok_Click" />
         </Grid>
     </StackPanel>
+    </ScrollViewer>
 </Window>

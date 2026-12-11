@@ -19,6 +19,8 @@ public partial class SettingsWindow : Window
     {
         _settingsService = settingsService ?? throw new ArgumentNullException(nameof(settingsService));
         InitializeComponent();
+        FitToWorkingArea();
+        Opened += (_, _) => FitToWorkingArea();
 
         var settings = settingsService.Settings;
         RoomIdBox.Text = settings.RoomId ?? string.Empty;
@@ -40,6 +42,15 @@ public partial class SettingsWindow : Window
         _initialized = true;
         UpdateSpeedLabel(SpeedSlider.Value);
         UpdateScaleLabel(ScaleSlider.Value);
+    }
+
+    private void FitToWorkingArea()
+    {
+        var screen = Screens.Primary;
+        if (screen is null) return;
+
+        var workingHeight = screen.WorkingArea.Height / screen.Scaling;
+        MaxHeight = Math.Max(320, workingHeight - 40);
     }
 
     private void SpeedSlider_ValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
