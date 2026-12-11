@@ -93,8 +93,6 @@
                     <TextBlock Text="滚动速度" Classes="rowLabel" />
                     <Slider Name="SpeedSlider"
                             Grid.Column="1"
-                            Minimum="5"
-                            Maximum="160"
                             TickFrequency="5"
                             IsSnapToTickEnabled="True"
                             VerticalAlignment="Center"

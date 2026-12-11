@@ -58,10 +58,10 @@ internal static class DanmuItemFactory
         };
     }
 
-    /// <summary>贵族聊天按气泡亮度选深色或白色昵称，其余消息按类型取色。</summary>
+    /// <summary>贵族消息按气泡亮度选深色或白色昵称，其余消息按类型取色。</summary>
     private static IBrush GetNickBrush(DanmuLine line)
     {
-        if (line is { Kind: DanmuLineKind.Chat, NobleLevel: >= 1 and <= 7 })
+        if (line.NobleLevel is >= 1 and <= 7)
         {
             return GetContrastBrush(GetBubbleColor(line));
         }

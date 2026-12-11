@@ -107,10 +107,12 @@ public partial class App : Application
             if (now - _lastEnterShownAt < EnterCooldown) return;
             _lastEnterShownAt = now;
 
-            var text = string.IsNullOrWhiteSpace(message.NobleName)
-                ? "进入了直播间"
-                : $"{message.NobleName} 进入了直播间";
-            Dispatcher.UIThread.Post(() => PushDanmu(message.NickName, text, DanmuLineKind.Enter));
+            Dispatcher.UIThread.Post(() => PushDanmu(
+                message.NickName,
+                "进入了直播间",
+                DanmuLineKind.Enter,
+                message.NobleLevel)
+            );
         };
 
         client.NobleGuardNoticeReceived += message =>

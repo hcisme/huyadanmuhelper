@@ -75,18 +75,6 @@ internal sealed class DanmuScheduler
         }
     }
 
-    /// <summary>清空所有队列和轨道冷却状态。</summary>
-    public void Clear()
-    {
-        _regular.Clear();
-        _enter.Clear();
-        _noble.Clear();
-        Array.Clear(_laneFreeAt, 0, _laneFreeAt.Length);
-        _enterFreeAt = default;
-        _nobleFreeAt = default;
-        _nextLane = 0;
-    }
-
     /// <summary>从上次轮询位置开始找一条空闲的普通轨道，没有则返回 -1。</summary>
     private int FindFreeLane(DateTime now)
     {
@@ -105,4 +93,16 @@ internal sealed class DanmuScheduler
     /// <summary>按弹幕宽度和当前速度计算轨道需要占用的时长。</summary>
     private static TimeSpan OccupiedFor(double width, double speed)
         => TimeSpan.FromSeconds((width + DanmuLayout.LaneGap) / speed);
+
+    /// <summary>清空所有队列和轨道冷却状态。</summary>
+    public void Clear()
+    {
+        _regular.Clear();
+        _enter.Clear();
+        _noble.Clear();
+        Array.Clear(_laneFreeAt, 0, _laneFreeAt.Length);
+        _enterFreeAt = default;
+        _nobleFreeAt = default;
+        _nextLane = 0;
+    }
 }

@@ -6,9 +6,12 @@ public sealed class AppSettings
     public const double MinDanmakuSpeed = 60;
     public const double MaxDanmakuSpeed = 240;
 
+    public static double EffectiveDefaultDanmakuSpeed { get; } =
+        Math.Clamp(DefaultDanmakuSpeed, MinDanmakuSpeed, MaxDanmakuSpeed);
+
     public string? RoomId { get; set; }
 
-    public double DanmakuSpeed { get; set; } = DefaultDanmakuSpeed;
+    public double DanmakuSpeed { get; set; } = EffectiveDefaultDanmakuSpeed;
 
     public bool ShowChat { get; set; } = true;
 

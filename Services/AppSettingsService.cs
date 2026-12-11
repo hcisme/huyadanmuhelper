@@ -61,6 +61,7 @@ public sealed class AppSettingsService
         {
             Debug.WriteLine($"[Settings] 初始化失败: {ex.Message}");
             Settings = new AppSettings();
+            Settings.Normalize();
         }
     }
 

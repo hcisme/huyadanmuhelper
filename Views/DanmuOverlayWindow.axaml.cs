@@ -18,7 +18,7 @@ public partial class DanmuOverlayWindow : Window
     private TimeSpan? _lastFrameTime;
     private bool _animationLoopRunning;
 
-    public double Speed { get; set; } = AppSettings.DefaultDanmakuSpeed;
+    public double Speed { get; set; } = AppSettings.EffectiveDefaultDanmakuSpeed;
 
     private bool HasWork => _moving.Count > 0 || _scheduler.HasPending;
 

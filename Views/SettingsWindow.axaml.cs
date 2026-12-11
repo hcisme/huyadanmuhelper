@@ -22,6 +22,8 @@ public partial class SettingsWindow : Window
 
         var settings = settingsService.Settings;
         RoomIdBox.Text = settings.RoomId ?? string.Empty;
+        SpeedSlider.Minimum = AppSettings.MinDanmakuSpeed;
+        SpeedSlider.Maximum = AppSettings.MaxDanmakuSpeed;
         SpeedSlider.Value = settings.DanmakuSpeed;
         ShowChatToggle.IsChecked = settings.ShowChat;
         ShowGiftToggle.IsChecked = settings.ShowGift;
@@ -30,7 +32,7 @@ public partial class SettingsWindow : Window
         ShowSystemToggle.IsChecked = settings.ShowSystem;
 
         _initialized = true;
-        UpdateSpeedLabel(settings.DanmakuSpeed);
+        UpdateSpeedLabel(SpeedSlider.Value);
     }
 
     private void SpeedSlider_ValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
