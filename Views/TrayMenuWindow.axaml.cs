@@ -162,4 +162,10 @@ public partial class TrayMenuWindow : Window
         await HideWithAnimation();
         (Application.Current as App)?.ShowSettings();
     }
+
+    private async void Reload_Click(object? sender, RoutedEventArgs e)
+    {
+        await HideWithAnimation();
+        (Application.Current as App)?.ReloadHuyaConnection();
+    }
 }

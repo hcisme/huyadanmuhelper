@@ -64,7 +64,7 @@ public partial class App : Application
         base.OnFrameworkInitializationCompleted();
     }
 
-    private async Task StartHuyaClientAsync(string? roomId)
+    private async Task StartHuyaClientAsync(string? roomId, bool showConnectedNotice = true)
     {
         roomId = string.IsNullOrWhiteSpace(roomId) ? null : roomId.Trim();
         _huyaRoomId = roomId;
@@ -143,7 +143,10 @@ public partial class App : Application
 
             if (client.IsConnected)
             {
-                Dispatcher.UIThread.Post(() => PushDanmu("虎牙", $"{roomId} 已连接", DanmuLineKind.System));
+                if (showConnectedNotice)
+                {
+                    Dispatcher.UIThread.Post(() => PushDanmu("虎牙", $"{roomId} 已连接", DanmuLineKind.System));
+                }
             }
             else
             {
@@ -211,6 +214,40 @@ public partial class App : Application
 
         window.Show();
         window.Activate();
+    }
+
+    public void ReloadHuyaConnection()
+    {
+        _ = ReloadHuyaConnectionAsync();
+    }
+
+    private async Task ReloadHuyaConnectionAsync()
+    {
+        if (!await _huyaSyncLock.WaitAsync(0))
+        {
+            return;
+        }
+
+        try
+        {
+            var roomId = string.IsNullOrWhiteSpace(_settingsService.Settings.RoomId)
+                ? null
+                : _settingsService.Settings.RoomId.Trim();
+
+            if (roomId is null)
+            {
+                return;
+            }
+
+            await StopHuyaClientAsync();
+            _danmuOverlay?.Clear();
+
+            await StartHuyaClientAsync(roomId, showConnectedNotice: false);
+        }
+        finally
+        {
+            _huyaSyncLock.Release();
+        }
     }
 
     private async Task SyncHuyaClientWithSettingsAsync()

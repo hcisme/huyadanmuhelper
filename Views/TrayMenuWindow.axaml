@@ -49,6 +49,9 @@
             <Button Click="Settings_Click" HorizontalAlignment="Stretch">
                 <TextBlock Text="设置" Foreground="#333333" />
             </Button>
+            <Button Click="Reload_Click" HorizontalAlignment="Stretch">
+                <TextBlock Text="重新连接房间" Foreground="#333333" />
+            </Button>
             <Border Height="1" Background="#E8E8E8" Margin="8,4" />
             <Button Click="Exit_Click" HorizontalAlignment="Stretch">
                 <TextBlock Text="退出" Foreground="#333333" />
