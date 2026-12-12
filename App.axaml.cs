@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Threading.Channels;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
@@ -16,6 +17,10 @@ namespace DanmuHelper;
 public partial class App : Application
 {
     private static readonly TimeSpan EnterCooldown = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan DanmuFlushInterval = TimeSpan.FromMilliseconds(33);
+
+    private const int MaxPendingDanmu = 200;
+    private const int DanmuFlushBatchSize = 16;
 
     private readonly AppSettingsService _settingsService = new();
     public AppSettingsService SettingsService => _settingsService;
@@ -28,6 +33,17 @@ public partial class App : Application
     private HuyaDanmuClient? _huyaClient;
     private string? _huyaRoomId;
     private DateTime _lastEnterShownAt;
+
+    private readonly Channel<DanmuLine> _pendingDanmu = Channel.CreateBounded<DanmuLine>(
+        new BoundedChannelOptions(MaxPendingDanmu)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = false,
+            SingleWriter = false
+        }
+    );
+
+    private DispatcherTimer? _danmuFlushTimer;
 
     public override void Initialize()
     {
@@ -58,6 +74,10 @@ public partial class App : Application
             };
             _danmuOverlay.WarmUp();
 
+            _danmuFlushTimer = new DispatcherTimer { Interval = DanmuFlushInterval };
+            _danmuFlushTimer.Tick += (_, _) => FlushPendingDanmu();
+            _danmuFlushTimer.Start();
+
             _ = StartHuyaClientAsync(_settingsService.Settings.RoomId);
         }
 
@@ -85,13 +105,12 @@ public partial class App : Application
             var background = message.UseGroundColor
                 ? ToArgb(message.GroundColor, message.GroundAlpha)
                 : null;
-            Dispatcher.UIThread.Post(() => PushDanmu(
+            EnqueueDanmu(new DanmuLine(
                 message.NickName,
                 message.Text,
                 DanmuLineKind.Chat,
                 message.NobleLevel,
-                background)
-            );
+                background));
         };
 
         client.GiftReceived += message =>
@@ -100,7 +119,7 @@ public partial class App : Application
 
             var giftName = string.IsNullOrWhiteSpace(message.GiftName) ? "礼物" : message.GiftName;
             var text = $"送出 {giftName} x{message.GiftCount}";
-            Dispatcher.UIThread.Post(() => PushDanmu(message.NickName, text, DanmuLineKind.Gift));
+            EnqueueDanmu(new DanmuLine(message.NickName, text, DanmuLineKind.Gift));
         };
 
         client.UserEnterReceived += message =>
@@ -111,12 +130,11 @@ public partial class App : Application
             if (now - _lastEnterShownAt < EnterCooldown) return;
             _lastEnterShownAt = now;
 
-            Dispatcher.UIThread.Post(() => PushDanmu(
+            EnqueueDanmu(new DanmuLine(
                 message.NickName,
                 "进入了直播间",
                 DanmuLineKind.Enter,
-                message.NobleLevel)
-            );
+                message.NobleLevel));
         };
 
         client.NobleGuardNoticeReceived += message =>
@@ -124,7 +142,7 @@ public partial class App : Application
             if (!ReferenceEquals(_huyaClient, client)) return;
 
             var text = string.IsNullOrWhiteSpace(message.Text) ? "开通了守护" : message.Text;
-            Dispatcher.UIThread.Post(() => PushDanmu(message.NickName, text, DanmuLineKind.NobleGuard));
+            EnqueueDanmu(new DanmuLine(message.NickName, text, DanmuLineKind.NobleGuard));
         };
 
         client.ErrorReceived += error =>
@@ -165,6 +183,32 @@ public partial class App : Application
         // Dispatcher.UIThread.Post(() => PushDanmu("虎牙", message, DanmuLineKind.System));
     }
 
+    private void EnqueueDanmu(DanmuLine line)
+    {
+        if (!IsKindVisible(line.Kind)) return;
+        _pendingDanmu.Writer.TryWrite(line);
+    }
+
+    private void FlushPendingDanmu()
+    {
+        for (var i = 0; i < DanmuFlushBatchSize; i++)
+        {
+            if (!_pendingDanmu.Reader.TryRead(out var line))
+            {
+                return;
+            }
+
+            PushDanmu(line);
+        }
+    }
+
+    private void ClearPendingDanmu()
+    {
+        while (_pendingDanmu.Reader.TryRead(out _))
+        {
+        }
+    }
+
     private void PushDanmu(
         string nickName,
         string text,
@@ -172,10 +216,13 @@ public partial class App : Application
         int nobleLevel = 0,
         uint? backgroundColor = null)
     {
-        if (!IsKindVisible(kind)) return;
-        (_danmuOverlay ??= new DanmuOverlayWindow()).Push(
-            new DanmuLine(nickName, text, kind, nobleLevel, backgroundColor)
-        );
+        PushDanmu(new DanmuLine(nickName, text, kind, nobleLevel, backgroundColor));
+    }
+
+    private void PushDanmu(DanmuLine line)
+    {
+        if (!IsKindVisible(line.Kind)) return;
+        (_danmuOverlay ??= new DanmuOverlayWindow()).Push(line);
     }
 
     private static uint? ToArgb(int rgb, int alphaPercent)
@@ -287,6 +334,7 @@ public partial class App : Application
         var client = _huyaClient;
         _huyaClient = null;
         _huyaRoomId = null;
+        ClearPendingDanmu();
 
         if (client is null)
         {
@@ -320,6 +368,7 @@ public partial class App : Application
 
     public async void ExitApplication()
     {
+        _danmuFlushTimer?.Stop();
         _trayService?.Dispose();
         _trayService = null;
 
