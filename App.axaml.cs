@@ -242,7 +242,7 @@ public partial class App : Application
             await StopHuyaClientAsync();
             _danmuOverlay?.Clear();
 
-            await StartHuyaClientAsync(roomId, showConnectedNotice: false);
+            await StartHuyaClientAsync(roomId);
         }
         finally
         {
