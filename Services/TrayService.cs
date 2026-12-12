@@ -5,7 +5,7 @@ namespace DanmuHelper.Services;
 
 public sealed partial class TrayService
 {
-    private const string TrayIconResourceName = "DanmuHelper.Assets.tray.ico";
+    private const string TrayIconResourceName = "DanmuHelper.Assets.app.ico";
 
     private NotifyIcon? _notifyIcon;
     private readonly object _disposeLock = new();

@@ -22,8 +22,8 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <AvaloniaResource Include="Assets\**"/>
-        <EmbeddedResource Include="Assets\tray.ico" LogicalName="DanmuHelper.Assets.tray.ico" />
+        <AvaloniaResource Include="Assets\**" Exclude="Assets\app.ico"/>
+        <EmbeddedResource Include="Assets\app.ico" LogicalName="DanmuHelper.Assets.app.ico" />
     </ItemGroup>
 
     <ItemGroup>
