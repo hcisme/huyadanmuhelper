@@ -18,7 +18,6 @@ public partial class App : Application
 {
     private static readonly TimeSpan EnterCooldown = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan DanmuFlushInterval = TimeSpan.FromMilliseconds(33);
-
     private const int MaxPendingDanmu = 200;
     private const int DanmuFlushBatchSize = 16;
 
@@ -44,6 +43,7 @@ public partial class App : Application
     );
 
     private DispatcherTimer? _danmuFlushTimer;
+    private int _flushScheduled;
 
     public override void Initialize()
     {
@@ -76,7 +76,6 @@ public partial class App : Application
 
             _danmuFlushTimer = new DispatcherTimer { Interval = DanmuFlushInterval };
             _danmuFlushTimer.Tick += (_, _) => FlushPendingDanmu();
-            _danmuFlushTimer.Start();
 
             _ = StartHuyaClientAsync(_settingsService.Settings.RoomId);
         }
@@ -186,7 +185,18 @@ public partial class App : Application
     private void EnqueueDanmu(DanmuLine line)
     {
         if (!IsKindVisible(line.Kind)) return;
+
         _pendingDanmu.Writer.TryWrite(line);
+
+        if (Interlocked.Exchange(ref _flushScheduled, 1) == 0)
+        {
+            Dispatcher.UIThread.Post(StartFlushTimer, DispatcherPriority.Background);
+        }
+    }
+
+    private void StartFlushTimer()
+    {
+        _danmuFlushTimer?.Start();
     }
 
     private void FlushPendingDanmu()
@@ -195,10 +205,21 @@ public partial class App : Application
         {
             if (!_pendingDanmu.Reader.TryRead(out var line))
             {
-                return;
+                break;
             }
 
             PushDanmu(line);
+        }
+
+        if (_pendingDanmu.Reader.TryPeek(out _)) return;
+
+        _danmuFlushTimer?.Stop();
+        Volatile.Write(ref _flushScheduled, 0);
+
+        if (_pendingDanmu.Reader.TryPeek(out _) &&
+            Interlocked.Exchange(ref _flushScheduled, 1) == 0)
+        {
+            Dispatcher.UIThread.Post(StartFlushTimer, DispatcherPriority.Background);
         }
     }
 
