@@ -5,7 +5,7 @@ namespace DanmuHelper.Views.DanmuOverlay;
 internal sealed class DanmuScheduler
 {
     // 各队列上限，超限时丢最旧的一条
-    private const int MaxRegularQueued = 80;
+    private const int MaxRegularQueued = 50;
     private const int MaxEnterQueued = 10;
     private const int MaxNobleQueued = 25;
 
