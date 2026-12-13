@@ -15,7 +15,7 @@ DanmuHelper 是一个 Windows 桌面虎牙直播弹幕助手。程序启动后�
 - 进房提示会按进房用户的贵族等级使用对应背景色。
 - 贵族聊天支持服务端背景色和等级兜底配色。
 - 支持聊天、礼物、进房、守护、系统消息开关。
-- 支持修改虎牙房间号、弹幕滚动速度和弹幕大小。
+- 支持修改虎牙房间号、弹幕滚动速度、弹幕大小和整体透明度。
 - 设置保存到 `%APPDATA%\DanmuHelper\settings.json`，重启后仍然生效。
 - 单实例运行，重复启动不会打开多个程序。
 
@@ -56,6 +56,7 @@ dotnet run --project .\DanmuHelper.csproj
 | 房间号 | 要接收弹幕的虎牙直播间号码，例如 `707` |
 | 滚动速度 | 数值越大，弹幕从右向左滚动得越快 |
 | 弹幕大小 | 同时调整字体、行高和间距，100% 为默认大小 |
+| 整体透明度 | 0% 完全透明，100% 完全不透明 |
 | 聊天弹幕 | 是否显示观众聊天内容 |
 | 礼物提示 | 是否显示礼物消息 |
 | 进房提示 | 是否显示观众进入直播间的提示 |
@@ -94,6 +95,7 @@ dotnet run --project .\DanmuHelper.csproj
   "roomId": "707",
   "danmakuSpeed": 120,
   "danmakuScale": 1.0,
+  "danmakuOpacity": 1.0,
   "showChat": true,
   "showGift": true,
   "showUserEnter": true,

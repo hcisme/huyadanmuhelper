@@ -127,6 +127,24 @@
                 <TextBlock Text="同时调整字体、行高和间距，100% 为默认大小。"
                            Classes="hint"
                            Margin="96,0,0,0" />
+                <Grid ColumnDefinitions="96,*,52">
+                    <TextBlock Text="整体透明度" Classes="rowLabel" />
+                    <Slider Name="OpacitySlider"
+                            Grid.Column="1"
+                            TickFrequency="0.01"
+                            IsSnapToTickEnabled="True"
+                            VerticalAlignment="Center"
+                            ValueChanged="OpacitySlider_ValueChanged" />
+                    <TextBlock Name="OpacityValueText"
+                               Grid.Column="2"
+                               HorizontalAlignment="Right"
+                               VerticalAlignment="Center"
+                               FontWeight="SemiBold"
+                               Foreground="#1F2329" />
+                </Grid>
+                <TextBlock Text="0% 完全透明，100% 完全不透明。"
+                           Classes="hint"
+                           Margin="96,0,0,0" />
             </StackPanel>
         </Border>
 

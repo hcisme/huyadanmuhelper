@@ -70,7 +70,8 @@ public partial class App : Application
             _danmuOverlay = new DanmuOverlayWindow
             {
                 Speed = _settingsService.Settings.DanmakuSpeed,
-                Scale = _settingsService.Settings.DanmakuScale
+                Scale = _settingsService.Settings.DanmakuScale,
+                Opacity = _settingsService.Settings.DanmakuOpacity
             };
             _danmuOverlay.WarmUp();
 
@@ -258,6 +259,7 @@ public partial class App : Application
     {
         _danmuOverlay?.Speed = _settingsService.Settings.DanmakuSpeed;
         _danmuOverlay?.Scale = _settingsService.Settings.DanmakuScale;
+        _danmuOverlay?.Opacity = _settingsService.Settings.DanmakuOpacity;
         _ = SyncHuyaClientWithSettingsAsync();
     }
 

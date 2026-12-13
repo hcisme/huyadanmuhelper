@@ -32,6 +32,10 @@ public partial class SettingsWindow : Window
         ScaleSlider.Minimum = AppSettings.MinDanmakuScale;
         ScaleSlider.Maximum = AppSettings.MaxDanmakuScale;
         ScaleSlider.Value = settings.DanmakuScale;
+
+        OpacitySlider.Minimum = AppSettings.MinDanmakuOpacity;
+        OpacitySlider.Maximum = AppSettings.MaxDanmakuOpacity;
+        OpacitySlider.Value = settings.DanmakuOpacity;
         
         ShowChatToggle.IsChecked = settings.ShowChat;
         ShowGiftToggle.IsChecked = settings.ShowGift;
@@ -42,6 +46,7 @@ public partial class SettingsWindow : Window
         _initialized = true;
         UpdateSpeedLabel(SpeedSlider.Value);
         UpdateScaleLabel(ScaleSlider.Value);
+        UpdateOpacityLabel(OpacitySlider.Value);
     }
 
     private void FitToWorkingArea()
@@ -79,6 +84,19 @@ public partial class SettingsWindow : Window
         ScaleValueText.Text = Math.Round(value * 100).ToString("0") + "%";
     }
 
+    private void OpacitySlider_ValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_initialized)
+        {
+            UpdateOpacityLabel(e.NewValue);
+        }
+    }
+
+    private void UpdateOpacityLabel(double value)
+    {
+        OpacityValueText.Text = Math.Round(value * 100).ToString("0") + "%";
+    }
+
     private void Cancel_Click(object? sender, RoutedEventArgs e)
     {
         Close();
@@ -99,6 +117,7 @@ public partial class SettingsWindow : Window
             RoomId = roomId,
             DanmakuSpeed = SpeedSlider.Value,
             DanmakuScale = ScaleSlider.Value,
+            DanmakuOpacity = OpacitySlider.Value,
             ShowChat = ShowChatToggle.IsChecked == true,
             ShowGift = ShowGiftToggle.IsChecked == true,
             ShowUserEnter = ShowUserEnterToggle.IsChecked == true,
