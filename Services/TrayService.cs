@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using WinForms = System.Windows.Forms;
 
 namespace DanmuHelper.Services;
 

@@ -44,6 +44,7 @@ class Program
             _singleInstanceMutex?.ReleaseMutex();
             _singleInstanceMutex?.Dispose();
             _singleInstanceMutex = null;
+            Log.Information("程序退出");
             LoggerManager.Close();
         }
     }

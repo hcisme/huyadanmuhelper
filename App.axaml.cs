@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Reflection;
 using System.Threading.Channels;
 using Avalonia.Controls;
@@ -10,6 +9,7 @@ using DanmuHelper.Models;
 using DanmuHelper.Protocol;
 using DanmuHelper.Services;
 using DanmuHelper.Views;
+using Serilog;
 using Application = Avalonia.Application;
 
 namespace DanmuHelper;
@@ -90,14 +90,17 @@ public partial class App : Application
         _huyaRoomId = roomId;
         _lastEnterShownAt = default;
 
+        Log.Information("[Huya] 启动弹幕客户端，房间={RoomId}", roomId ?? "(未配置)");
+
         if (string.IsNullOrWhiteSpace(roomId))
         {
-            Trace.WriteLine("[Huya] 未配置房间号，跳过连接");
+            Log.Information("[Huya] 未配置房间号，跳过连接");
             return;
         }
 
         var client = new HuyaDanmuClient(new HuyaDanmuOptions { RoomId = roomId });
         _huyaClient = client;
+        Log.Information("[Huya] 已创建客户端，房间={RoomId}", roomId);
 
         client.ChatReceived += message =>
         {
@@ -149,13 +152,18 @@ public partial class App : Application
         {
             if (ReferenceEquals(_huyaClient, client))
             {
-                ReportHuyaError(error.Message);
+                ReportHuyaError(error.Message, error.Exception);
             }
         };
 
         try
         {
             await client.StartAsync();
+
+            Log.Information(
+                "[Huya] 启动流程结束，房间={RoomId}, 已连接={IsConnected}",
+                roomId,
+                client.IsConnected);
 
             if (!ReferenceEquals(_huyaClient, client)) return;
 
@@ -168,26 +176,39 @@ public partial class App : Application
             }
             else
             {
+                Log.Warning(
+                    "[Huya] 连接未建立，房间={RoomId}；房间号未变化时不会触发自动重试，需要手动重新连接",
+                    roomId);
                 ReportHuyaError("连接未建立");
             }
         }
         catch (Exception ex)
         {
-            ReportHuyaError($"启动失败: {ex.Message}");
+            ReportHuyaError($"启动失败: {ex.Message}", ex);
         }
     }
 
-    private void ReportHuyaError(string message)
+    private void ReportHuyaError(string message, Exception? exception = null)
     {
-        // Trace.WriteLine($"[Huya] {message}");
-        // Dispatcher.UIThread.Post(() => PushDanmu("虎牙", message, DanmuLineKind.System));
+        if (exception is null)
+        {
+            Log.Error("[Huya] {Message}", message);
+        }
+        else
+        {
+            Log.Error(exception, "[Huya] {Message}", message);
+        }
     }
 
     private void EnqueueDanmu(DanmuLine line)
     {
         if (!IsKindVisible(line.Kind)) return;
 
-        _pendingDanmu.Writer.TryWrite(line);
+        if (!_pendingDanmu.Writer.TryWrite(line))
+        {
+            Log.Warning("[Danmu] 待显示队列写入失败，消息被丢弃: kind={Kind}, nick={NickName}", line.Kind, line.NickName);
+            return;
+        }
 
         if (Interlocked.Exchange(ref _flushScheduled, 1) == 0)
         {
@@ -209,7 +230,14 @@ public partial class App : Application
                 break;
             }
 
-            PushDanmu(line);
+            try
+            {
+                PushDanmu(line);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "[Danmu] 显示弹幕失败: kind={Kind}, nick={NickName}", line.Kind, line.NickName);
+            }
         }
 
         if (_pendingDanmu.Reader.TryPeek(out _)) return;
@@ -244,7 +272,15 @@ public partial class App : Application
     private void PushDanmu(DanmuLine line)
     {
         if (!IsKindVisible(line.Kind)) return;
-        (_danmuOverlay ??= new DanmuOverlayWindow()).Push(line);
+
+        try
+        {
+            (_danmuOverlay ??= new DanmuOverlayWindow()).Push(line);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "[Danmu] 弹幕浮层处理失败: kind={Kind}, nick={NickName}", line.Kind, line.NickName);
+        }
     }
 
     private static uint? ToArgb(int rgb, int alphaPercent)
@@ -293,8 +329,11 @@ public partial class App : Application
 
     private async Task ReloadHuyaConnectionAsync()
     {
+        Log.Information("[Huya] 收到手动重连请求");
+
         if (!await _huyaSyncLock.WaitAsync(0))
         {
+            Log.Warning("[Huya] 手动重连被跳过：已有连接切换任务在执行");
             return;
         }
 
@@ -314,6 +353,10 @@ public partial class App : Application
 
             await StartHuyaClientAsync(roomId);
         }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "[Huya] 手动重连失败");
+        }
         finally
         {
             _huyaSyncLock.Release();
@@ -322,6 +365,7 @@ public partial class App : Application
 
     private async Task SyncHuyaClientWithSettingsAsync()
     {
+        Log.Information("[Huya] 正在根据设置同步连接");
         await _huyaSyncLock.WaitAsync();
         try
         {
@@ -331,6 +375,7 @@ public partial class App : Application
 
             if (desiredRoomId is null)
             {
+                Log.Information("[Huya] 房间号为空，停止连接并清空弹幕");
                 await StopHuyaClientAsync();
                 _danmuOverlay?.Clear();
                 return;
@@ -338,13 +383,19 @@ public partial class App : Application
 
             if (string.Equals(_huyaRoomId, desiredRoomId, StringComparison.Ordinal))
             {
+                Log.Information("[Huya] 房间号未变化，保持当前连接: {RoomId}", desiredRoomId);
                 return;
             }
 
+            Log.Information("[Huya] 房间号变更: {OldRoomId} -> {NewRoomId}", _huyaRoomId, desiredRoomId);
             await StopHuyaClientAsync();
             _danmuOverlay?.Clear();
 
             await StartHuyaClientAsync(desiredRoomId);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "[Huya] 应用设置后同步连接失败");
         }
         finally
         {
@@ -364,14 +415,16 @@ public partial class App : Application
             return;
         }
 
+        Log.Information("[Huya] 正在停止旧连接");
         try
         {
             await Task.WhenAny(client.DisposeAsync().AsTask(), Task.Delay(2000));
         }
-        catch
+        catch (Exception ex)
         {
-            // ignored
+            Log.Warning(ex, "[Huya] 停止旧连接时发生异常");
         }
+        Log.Information("[Huya] 旧连接已停止");
     }
 
     private bool IsKindVisible(DanmuLineKind kind) => kind switch

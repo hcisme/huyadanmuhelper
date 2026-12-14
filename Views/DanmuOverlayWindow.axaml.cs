@@ -4,6 +4,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using DanmuHelper.Models;
 using DanmuHelper.Views.DanmuOverlay;
+using Serilog;
 using OverlayWindowInterop = DanmuHelper.Views.DanmuOverlay.OverlayWindowInterop;
 using Size = Avalonia.Size;
 
@@ -52,6 +53,7 @@ public partial class DanmuOverlayWindow : Window
 
         _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _hideTimer.Tick += (_, _) => HideWhenIdle();
+        Log.Information("[Overlay] 弹幕浮层初始化完成");
 
         Opened += (_, _) => ApplyClickThrough();
     }
@@ -124,21 +126,30 @@ public partial class DanmuOverlayWindow : Window
             return;
         }
 
-        var deltaSeconds = _lastFrameTime is { } last
-            ? Math.Clamp((timestamp - last).TotalSeconds, 0, 0.1)
-            : 0;
-        _lastFrameTime = timestamp;
-
-        MoveItems(deltaSeconds);
-        _scheduler.Dispatch(DateTime.UtcNow, Speed, _layout, Spawn);
-
-        if (!HasWork)
+        try
         {
-            StopAnimationLoop();
-            return;
-        }
+            var deltaSeconds = _lastFrameTime is { } last
+                ? Math.Clamp((timestamp - last).TotalSeconds, 0, 0.1)
+                : 0;
+            _lastFrameTime = timestamp;
 
-        RequestAnimationFrame(OnAnimationFrame);
+            MoveItems(deltaSeconds);
+            _scheduler.Dispatch(DateTime.UtcNow, Speed, _layout, Spawn);
+
+            if (!HasWork)
+            {
+                StopAnimationLoop();
+                return;
+            }
+
+            RequestAnimationFrame(OnAnimationFrame);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "[Overlay] 动画帧处理失败，已停止动画循环");
+            _animationLoopRunning = false;
+            _hideTimer.Start();
+        }
     }
 
     private void MoveItems(double deltaSeconds)
@@ -189,6 +200,7 @@ public partial class DanmuOverlayWindow : Window
 
         _animationLoopRunning = false;
         Hide();
+        Log.Debug("[Overlay] 空闲后隐藏弹幕浮层");
     }
 
     private void UpdateWindowBounds()

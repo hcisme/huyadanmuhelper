@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using DanmuHelper.Protocol.Huya;
 using DanmuHelper.Protocol.Jce;
 using DanmuHelper.Protocol.Taf;
+using Serilog;
 
 namespace DanmuHelper.Protocol;
 
@@ -23,8 +24,24 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
     private CancellationTokenSource? _lifetimeCts;
     private Task? _receiveTask;
     private Task? _heartbeatTask;
+    private Task? _watchdogTask;
     private HuyaRoomInfo? _roomInfo;
     private bool _disposed;
+
+    private DateTime _lastFrameAtUtc = DateTime.UtcNow;
+    private DateTime _lastPushAtUtc = DateTime.UtcNow;
+    private DateTime _lastChatAtUtc = DateTime.UtcNow;
+    private DateTime _lastChatLogAtUtc;
+    private int _frameCount;
+    private int _pushCount;
+    private int _chatCount;
+    private bool _frameStallLogged;
+    private bool _pushStallLogged;
+    private bool _chatStallLogged;
+    private bool _notConnectedLogged;
+    private readonly HashSet<int> _unknownCommandTypes = [];
+    private readonly HashSet<long> _unknownUris = [];
+    private readonly HashSet<string> _unknownWupFunctions = new(StringComparer.Ordinal);
 
     public HuyaDanmuClient(HuyaDanmuOptions options)
     {
@@ -68,14 +85,24 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
             throw new InvalidOperationException("Client already started.");
         }
 
+        Log.Information("[Huya] 开始连接房间 {RoomId}，WS={WsApi}", _options.RoomId, _options.WsApi);
+
         _lifetimeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var token = _lifetimeCts.Token;
 
         _roomInfo = await GetRoomInfoAsync(token).ConfigureAwait(false);
         if (_roomInfo is null)
         {
+            Log.Warning("[Huya] 房间 {RoomId} 信息解析失败，连接终止", _options.RoomId);
             return;
         }
+
+        Log.Information(
+            "[Huya] 房间信息解析成功: presenterUid={PresenterUid}, channelId={ChannelId}, subChannelId={SubChannelId}, yyuid={Yyuid}",
+            _roomInfo.PresenterUid,
+            _roomInfo.LChannelId,
+            _roomInfo.LSubChannelId,
+            _roomInfo.Yyuid);
 
         _client = new ClientWebSocket();
         _client.Options.SetRequestHeader("User-Agent", MobileUserAgent);
@@ -83,6 +110,7 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
         try
         {
             await _client.ConnectAsync(new Uri(_options.WsApi), token).ConfigureAwait(false);
+            Log.Information("[Huya] WebSocket 连接成功: {WsApi}", _options.WsApi);
         }
         catch (Exception ex)
         {
@@ -92,8 +120,25 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
 
         await SendInitialPacketsAsync(token).ConfigureAwait(false);
 
+        var now = DateTime.UtcNow;
+        _lastFrameAtUtc = now;
+        _lastPushAtUtc = now;
+        _lastChatAtUtc = now;
+        _frameCount = 0;
+        _pushCount = 0;
+        _chatCount = 0;
+        _frameStallLogged = false;
+        _pushStallLogged = false;
+        _chatStallLogged = false;
+        _notConnectedLogged = false;
+
         _receiveTask = Task.Run(() => ReceiveLoopAsync(_client, token), CancellationToken.None);
         _heartbeatTask = Task.Run(() => HeartbeatLoopAsync(token), CancellationToken.None);
+        _watchdogTask = Task.Run(() => WatchdogLoopAsync(token), CancellationToken.None);
+
+        Log.Information(
+            "[Huya] 初始订阅包发送完成，接收、心跳和看门狗已启动: heartbeat={HeartbeatSeconds}s",
+            _options.HeartbeatTime);
     }
 
     public async Task StopAsync(CancellationToken cancellationToken = default)
@@ -103,6 +148,7 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
             return;
         }
 
+        Log.Information("[Huya] 正在停止房间 {RoomId} 的连接", _options.RoomId);
         _lifetimeCts.Cancel();
 
         if (_client is { State: WebSocketState.Open or WebSocketState.CloseReceived })
@@ -119,11 +165,14 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
 
         await WaitForTaskAsync(_receiveTask).ConfigureAwait(false);
         await WaitForTaskAsync(_heartbeatTask).ConfigureAwait(false);
+        await WaitForTaskAsync(_watchdogTask).ConfigureAwait(false);
 
         _client?.Dispose();
         _client = null;
         _lifetimeCts.Dispose();
         _lifetimeCts = null;
+
+        Log.Information("[Huya] 房间 {RoomId} 的连接已停止", _options.RoomId);
     }
 
     public async ValueTask DisposeAsync()
@@ -244,7 +293,7 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            EmitError(2, ex.Message, ex);
+            EmitError(2, $"{servant}.{function} 发送失败: {ex.Message}", ex);
         }
     }
 
@@ -275,7 +324,7 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            EmitError(2, ex.Message, ex);
+            EmitError(2, $"聊天分组订阅发送失败: {ex.Message}", ex);
         }
     }
 
@@ -310,6 +359,8 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
         var buffer = new byte[16 * 1024];
         using var messageBuffer = new MemoryStream();
 
+        Log.Information("[Huya] 开始接收消息: room={RoomId}", _options.RoomId);
+
         try
         {
             while (!cancellationToken.IsCancellationRequested && client.State == WebSocketState.Open)
@@ -321,6 +372,11 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
                     result = await client.ReceiveAsync(buffer, cancellationToken).ConfigureAwait(false);
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
+                        Log.Warning(
+                            "[Huya] 服务端关闭 WebSocket: room={RoomId}, status={Status}, description={Description}",
+                            _options.RoomId,
+                            result.CloseStatus,
+                            result.CloseStatusDescription);
                         EmitError(1, $"{_options.RoomId} websocket断开");
                         return;
                     }
@@ -344,12 +400,21 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
                 EmitError(1, $"{_options.RoomId} websocket异常: {ex.Message}", ex);
             }
         }
+        Log.Information(
+            "[Huya] 接收循环结束: room={RoomId}, state={State}, frames={Frames}, pushes={Pushes}, chats={Chats}",
+            _options.RoomId,
+            client.State,
+            _frameCount,
+            _pushCount,
+            _chatCount);
     }
 
     private async Task HeartbeatLoopAsync(CancellationToken cancellationToken)
     {
         var interval = TimeSpan.FromSeconds(Math.Max(1, _options.HeartbeatTime));
         using var timer = new PeriodicTimer(interval);
+
+        Log.Information("[Huya] 心跳循环开始: room={RoomId}, interval={Interval}s", _options.RoomId, interval.TotalSeconds);
 
         try
         {
@@ -368,12 +433,99 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
         catch (OperationCanceledException)
         {
         }
+        catch (Exception ex)
+        {
+            EmitError(1, $"心跳循环异常: {ex.Message}", ex);
+        }
+        finally
+        {
+            Log.Information("[Huya] 心跳循环结束: room={RoomId}", _options.RoomId);
+        }
+    }
+
+    private async Task WatchdogLoopAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+        var frameTimeout = TimeSpan.FromSeconds(Math.Max(90, _options.HeartbeatTime * 2.5));
+        var pushTimeout = TimeSpan.FromMinutes(5);
+        var chatTimeout = TimeSpan.FromMinutes(5);
+
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (!IsConnected)
+                {
+                    if (!_notConnectedLogged)
+                    {
+                        _notConnectedLogged = true;
+                        Log.Warning(
+                            "[Huya] 看门狗检测到连接不是打开状态: room={RoomId}, state={State}",
+                            _options.RoomId,
+                            _client?.State.ToString() ?? "null");
+                    }
+
+                    continue;
+                }
+
+                _notConnectedLogged = false;
+
+                var now = DateTime.UtcNow;
+
+                if (now - _lastFrameAtUtc >= frameTimeout && !_frameStallLogged)
+                {
+                    _frameStallLogged = true;
+                    Log.Warning(
+                        "[Huya] {Timeout} 秒未收到任何 WebSocket 帧，连接可能已半断开: room={RoomId}, frames={Frames}, pushes={Pushes}",
+                        (int)frameTimeout.TotalSeconds,
+                        _options.RoomId,
+                        _frameCount,
+                        _pushCount);
+                }
+
+                if (now - _lastPushAtUtc >= pushTimeout && !_pushStallLogged)
+                {
+                    _pushStallLogged = true;
+                    Log.Warning(
+                        "[Huya] 已超过 {Minutes} 分钟未收到推送帧，直播间可能无人说话或订阅已失效: room={RoomId}, pushes={Pushes}, chats={Chats}",
+                        (int)pushTimeout.TotalMinutes,
+                        _options.RoomId,
+                        _pushCount,
+                        _chatCount);
+                }
+
+                if (now - _lastChatAtUtc >= chatTimeout && !_chatStallLogged)
+                {
+                    _chatStallLogged = true;
+                    Log.Warning(
+                        "[Huya] 已超过 {Minutes} 分钟未收到聊天消息: room={RoomId}, chats={Chats}",
+                        (int)chatTimeout.TotalMinutes,
+                        _options.RoomId,
+                        _chatCount);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            EmitError(1, $"看门狗循环异常: {ex.Message}", ex);
+        }
+        finally
+        {
+            Log.Information("[Huya] 看门狗循环结束: room={RoomId}", _options.RoomId);
+        }
     }
 
     private void HandleFrame(byte[] frame)
     {
         try
         {
+            _lastFrameAtUtc = DateTime.UtcNow;
+            _frameCount++;
+            _frameStallLogged = false;
+
             var input = new JceInputStream(frame);
             var command = new WebSocketCommand();
             command.ReadFrom(input);
@@ -386,11 +538,21 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
                 case EWebSocketCommandType.EWSCmdS2C_MsgPushReq:
                     HandlePush(command.VData);
                     break;
+                default:
+                    if (_unknownCommandTypes.Add(command.ICmdType))
+                    {
+                        Log.Warning(
+                            "[Huya] 未处理的 WebSocket 命令类型: type={Type}, length={Length}",
+                            command.ICmdType,
+                            frame.Length);
+                    }
+
+                    break;
             }
         }
         catch (Exception ex)
         {
-            EmitError(1, ex.Message, ex);
+            EmitError(1, $"处理 WebSocket 帧失败 (length={frame.Length}): {ex.Message}", ex);
         }
     }
 
@@ -402,12 +564,17 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
             wup = Wup.Decode(data);
             if (!TafMx.WupMapping.TryGetValue(wup.SFuncName, out var factory))
             {
+                if (_unknownWupFunctions.Add(wup.SFuncName))
+                {
+                    Log.Warning("[Huya] 未处理的 WUP 响应: function={Function}, length={Length}", wup.SFuncName, data.Length);
+                }
+
                 return;
             }
 
             if (!wup.HasKey("tRsp"))
             {
-                EmitLog($"[WUP] {wup.SFuncName} 返回错误: {FormatStatus(wup)}");
+                EmitError(2, $"WUP {wup.SFuncName} 返回错误: {FormatStatus(wup)}");
                 return;
             }
 
@@ -436,18 +603,30 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            EmitLog($"[WUP] {wup?.SFuncName ?? "unknown"} 解包失败: {ex.Message}");
+            EmitError(
+                2,
+                $"WUP 解包失败: function={wup?.SFuncName ?? "unknown"}, length={data.Length}, error={ex.Message}",
+                ex);
         }
     }
 
     private void HandlePush(byte[] data)
     {
+        _lastPushAtUtc = DateTime.UtcNow;
+        _pushCount++;
+        _pushStallLogged = false;
+
         var input = new JceInputStream(data);
         var push = new WSPushMessage();
         push.ReadFrom(input);
 
         if (!TafMx.UriMapping.TryGetValue(push.IUri, out var factory))
         {
+            if (_unknownUris.Add(push.IUri))
+            {
+                Log.Warning("[Huya] 未处理的推送 URI: uri={Uri}, length={Length}", push.IUri, push.SMsg.Length);
+            }
+
             return;
         }
 
@@ -459,13 +638,31 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            EmitLog($"[推送] uri={push.IUri} 解包失败: {ex.Message}; hex={Convert.ToHexString(push.SMsg)}");
+            var prefixLength = Math.Min(96, push.SMsg.Length);
+            EmitError(
+                2,
+                $"推送解包失败: uri={push.IUri}, length={push.SMsg.Length}, hexPrefix={Convert.ToHexString(push.SMsg.AsSpan(0, prefixLength))}, error={ex.Message}",
+                ex);
             return;
         }
 
         switch (push.IUri)
         {
             case 1400 when message is MessageNotice notice:
+                _lastChatAtUtc = DateTime.UtcNow;
+                _chatCount++;
+                _chatStallLogged = false;
+                if (_chatCount == 1 || DateTime.UtcNow - _lastChatLogAtUtc >= TimeSpan.FromMinutes(1))
+                {
+                    _lastChatLogAtUtc = DateTime.UtcNow;
+                    Log.Information(
+                        "[Huya] 聊天消息正常: room={RoomId}, count={Count}, nick={NickName}, textLength={TextLength}",
+                        _options.RoomId,
+                        _chatCount,
+                        notice.TUserInfo.SNickName,
+                        notice.SContent.Length);
+                }
+
                 var ground = notice.TBulletFormat.TBorderGroundFormat;
                 EmitChat(new ChatMessage(
                     _options.RoomId,
@@ -493,7 +690,7 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
                 EmitGift(push.IUri, gift);
                 break;
             case 8006 when message is AttendeeCountNotice attendee:
-                EmitLog($"[在线人数] {attendee.IAttendeeCount}");
+                Log.Debug("[在线人数] {Count}", attendee.IAttendeeCount);
                 break;
             case 6210 when message is VipBarListRsp vipBar:
                 EmitNobleRank(vipBar);
@@ -597,6 +794,8 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
                 EmitLog($"[礼物] 解析道具 {item.IPropsId} 失败: {ex.Message}");
             }
         }
+
+        Log.Information("[Huya] 礼物道具列表更新完成: count={Count}", _giftInfo.Count);
     }
 
     private void EmitGift(long uri, IHuyaGiftPacket packet)
@@ -636,6 +835,11 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
             }
 
             var html = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            Log.Information(
+                "[Huya] 房间页请求成功: room={RoomId}, status={Status}, htmlLength={HtmlLength}",
+                _options.RoomId,
+                (int)response.StatusCode,
+                html.Length);
             var presenterUidMatch = Regex.Match(html, "\"lUid\"\\s*:\\s*\"?(\\d+)\"?\\s*,\\s*\"iIsProfile\"");
             var yyuidMatch = Regex.Match(html, "\"lYyid\"\\s*:\\s*\"?(\\d+)\"?\\s*,\\s*\"sNick\"");
             var channelIdMatch = Regex.Match(html, "\"lChannelId\"\\s*:\\s*\"?(\\d+)\"?\\s*,\\s*\"lSubChannelId\"");
@@ -644,7 +848,9 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
 
             if (!presenterUidMatch.Success || !yyuidMatch.Success)
             {
-                EmitError(0, $"无法解析房间{_options.RoomId}信息");
+                EmitError(
+                    0,
+                    $"无法解析房间{_options.RoomId}信息: presenterUid={presenterUidMatch.Success}, yyuid={yyuidMatch.Success}, channelId={channelIdMatch.Success}, subChannelId={subChannelIdMatch.Success}, htmlLength={html.Length}");
                 return null;
             }
 
@@ -740,6 +946,15 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
 
     private void EmitError(int type, string message, Exception? exception = null)
     {
+        if (exception is null)
+        {
+            Log.Error("[Huya] 错误 type={Type}: {Message}", type, message);
+        }
+        else
+        {
+            Log.Error(exception, "[Huya] 错误 type={Type}: {Message}", type, message);
+        }
+
         var error = new HuyaError(type, message, exception);
         _options.OnError?.Invoke(error);
         ErrorReceived?.Invoke(error);
@@ -747,6 +962,7 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
 
     private void EmitLog(string message)
     {
+        Log.Information("[Huya] {Message}", message);
         _options.OnLog?.Invoke(message);
         LogReceived?.Invoke(message);
     }

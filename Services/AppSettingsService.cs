@@ -1,7 +1,7 @@
-using System.Diagnostics;
 using System.Text.Json;
 using DanmuHelper.Constant;
 using DanmuHelper.Models;
+using Serilog;
 
 namespace DanmuHelper.Services;
 
@@ -45,12 +45,13 @@ public sealed class AppSettingsService
                 catch (Exception ex)
                 {
                     BackupBrokenSettings();
-                    Debug.WriteLine($"[Settings] 读取失败，已重建默认配置: {ex.Message}");
+                    Log.Warning(ex, "[Settings] 读取配置失败，已备份并重建默认配置: {SettingsPath}", SettingsPath);
                     Settings = new AppSettings();
                 }
             }
             else
             {
+                Log.Information("[Settings] 配置文件不存在，使用默认配置");
                 Settings = new AppSettings();
             }
 
@@ -59,7 +60,7 @@ public sealed class AppSettingsService
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"[Settings] 初始化失败: {ex.Message}");
+            Log.Error(ex, "[Settings] 配置初始化失败，使用内存中的默认配置: {SettingsPath}", SettingsPath);
             Settings = new AppSettings();
             Settings.Normalize();
         }
@@ -84,7 +85,7 @@ public sealed class AppSettingsService
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"[Settings] 保存失败: {ex.Message}");
+            Log.Error(ex, "[Settings] 配置保存失败: {SettingsPath}", SettingsPath);
             return false;
         }
     }
@@ -94,10 +95,11 @@ public sealed class AppSettingsService
         try
         {
             File.Copy(SettingsPath, SettingsPath + ".bad", overwrite: true);
+            Log.Warning("[Settings] 损坏的配置已备份: {BackupPath}", SettingsPath + ".bad");
         }
-        catch
+        catch (Exception ex)
         {
-            // ignored
+            Log.Warning(ex, "[Settings] 备份损坏配置失败: {SettingsPath}", SettingsPath);
         }
     }
 }
