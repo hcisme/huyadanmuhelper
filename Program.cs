@@ -1,4 +1,7 @@
+using System.Text;
 using Avalonia;
+using DanmuHelper.Utils;
+using Serilog;
 
 namespace DanmuHelper;
 
@@ -15,9 +18,20 @@ class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        Console.OutputEncoding = Encoding.UTF8;
+        try
+        {
+            LoggerManager.Initialize();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"日志初始化失败: {ex.Message}");
+        }
+
         if (!TryAcquireSingleInstance())
         {
+            Log.Warning("程序已经在运行中");
+            LoggerManager.Close();
             return;
         }
 
@@ -30,6 +44,7 @@ class Program
             _singleInstanceMutex?.ReleaseMutex();
             _singleInstanceMutex?.Dispose();
             _singleInstanceMutex = null;
+            LoggerManager.Close();
         }
     }
 
