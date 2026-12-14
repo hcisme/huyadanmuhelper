@@ -39,6 +39,7 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
     private bool _pushStallLogged;
     private bool _chatStallLogged;
     private bool _notConnectedLogged;
+    private int _connectionLostNotified;
     private readonly HashSet<int> _unknownCommandTypes = [];
     private readonly HashSet<long> _unknownUris = [];
     private readonly HashSet<string> _unknownWupFunctions = new(StringComparer.Ordinal);
@@ -74,6 +75,8 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
     public event Action<HuyaError>? ErrorReceived;
 
     public event Action<string>? LogReceived;
+
+    public event Action? ConnectionLost;
 
     public bool IsConnected => _client?.State == WebSocketState.Open;
 
@@ -131,6 +134,7 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
         _pushStallLogged = false;
         _chatStallLogged = false;
         _notConnectedLogged = false;
+        _connectionLostNotified = 0;
 
         _receiveTask = Task.Run(() => ReceiveLoopAsync(_client, token), CancellationToken.None);
         _heartbeatTask = Task.Run(() => HeartbeatLoopAsync(token), CancellationToken.None);
@@ -358,6 +362,7 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
     {
         var buffer = new byte[16 * 1024];
         using var messageBuffer = new MemoryStream();
+        var connectionLost = false;
 
         Log.Information("[Huya] 开始接收消息: room={RoomId}", _options.RoomId);
 
@@ -377,6 +382,7 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
                             _options.RoomId,
                             result.CloseStatus,
                             result.CloseStatusDescription);
+                        connectionLost = !cancellationToken.IsCancellationRequested;
                         EmitError(1, $"{_options.RoomId} websocket断开");
                         return;
                     }
@@ -397,16 +403,56 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
         {
             if (!cancellationToken.IsCancellationRequested)
             {
+                connectionLost = true;
                 EmitError(1, $"{_options.RoomId} websocket异常: {ex.Message}", ex);
             }
         }
-        Log.Information(
-            "[Huya] 接收循环结束: room={RoomId}, state={State}, frames={Frames}, pushes={Pushes}, chats={Chats}",
-            _options.RoomId,
-            client.State,
-            _frameCount,
-            _pushCount,
-            _chatCount);
+        finally
+        {
+            if (!cancellationToken.IsCancellationRequested && client.State != WebSocketState.Open)
+            {
+                connectionLost = true;
+            }
+
+            Log.Information(
+                "[Huya] 接收循环结束: room={RoomId}, state={State}, frames={Frames}, pushes={Pushes}, chats={Chats}",
+                _options.RoomId,
+                client.State,
+                _frameCount,
+                _pushCount,
+                _chatCount);
+
+            if (connectionLost)
+            {
+                Log.Warning("[Huya] 连接已意外断开，停止本次心跳和看门狗: room={RoomId}", _options.RoomId);
+                NotifyConnectionLost();
+            }
+        }
+    }
+
+    private void NotifyConnectionLost()
+    {
+        if (Interlocked.Exchange(ref _connectionLostNotified, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _lifetimeCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        try
+        {
+            ConnectionLost?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "[Huya] 处理断线事件失败");
+        }
     }
 
     private async Task HeartbeatLoopAsync(CancellationToken cancellationToken)
@@ -481,6 +527,8 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
                         _options.RoomId,
                         _frameCount,
                         _pushCount);
+                    NotifyConnectionLost();
+                    return;
                 }
 
                 if (now - _lastPushAtUtc >= pushTimeout && !_pushStallLogged)
@@ -696,7 +744,7 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
                 EmitNobleRank(vipBar);
                 break;
             case 6211 when message is VipBarListStatInfo stat:
-                EmitLog($"[贵族榜] 贵族/守护人数 total={stat.ITotal} totalNum={stat.ITotalNum}");
+                // EmitLog($"[贵族榜] 贵族/守护人数 total={stat.ITotal} totalNum={stat.ITotalNum}");
                 break;
             case 1001 when message is NobleNotice noble:
                 EmitNobleGuardNotice(push.IUri, "贵族通知", noble.TNobleInfo, noble.SBubble);

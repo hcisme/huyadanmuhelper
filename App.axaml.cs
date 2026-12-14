@@ -18,12 +18,15 @@ public partial class App : Application
 {
     private static readonly TimeSpan EnterCooldown = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan DanmuFlushInterval = TimeSpan.FromMilliseconds(33);
+    private static readonly TimeSpan InitialReconnectDelay = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan MaxReconnectDelay = TimeSpan.FromSeconds(30);
     private const int MaxPendingDanmu = 200;
     private const int DanmuFlushBatchSize = 16;
 
     private readonly AppSettingsService _settingsService = new();
     public AppSettingsService SettingsService => _settingsService;
     private readonly SemaphoreSlim _huyaSyncLock = new(1, 1);
+    private readonly CancellationTokenSource _appLifetimeCts = new();
 
     private TrayService? _trayService;
     private TrayMenuWindow? _trayMenuWindow;
@@ -32,6 +35,8 @@ public partial class App : Application
     private HuyaDanmuClient? _huyaClient;
     private string? _huyaRoomId;
     private DateTime _lastEnterShownAt;
+    private int _autoReconnectRunning;
+    private int _exiting;
 
     private readonly Channel<DanmuLine> _pendingDanmu = Channel.CreateBounded<DanmuLine>(
         new BoundedChannelOptions(MaxPendingDanmu)
@@ -156,6 +161,8 @@ public partial class App : Application
             }
         };
 
+        client.ConnectionLost += () => OnHuyaConnectionLost(client);
+
         try
         {
             await client.StartAsync();
@@ -176,16 +183,136 @@ public partial class App : Application
             }
             else
             {
-                Log.Warning(
-                    "[Huya] 连接未建立，房间={RoomId}；房间号未变化时不会触发自动重试，需要手动重新连接",
-                    roomId);
+                Log.Warning("[Huya] 连接未建立，房间={RoomId}，将自动重试", roomId);
                 ReportHuyaError("连接未建立");
+                ScheduleAutoReconnect();
             }
         }
         catch (Exception ex)
         {
             ReportHuyaError($"启动失败: {ex.Message}", ex);
+
+            try
+            {
+                await client.DisposeAsync();
+            }
+            catch (Exception cleanupEx)
+            {
+                Log.Warning(cleanupEx, "[Huya] 清理启动失败的客户端时发生异常");
+            }
+
+            ScheduleAutoReconnect();
         }
+    }
+
+    private void OnHuyaConnectionLost(HuyaDanmuClient client)
+    {
+        if (Volatile.Read(ref _exiting) != 0) return;
+        if (!ReferenceEquals(_huyaClient, client)) return;
+
+        Log.Warning("[Huya] 检测到连接意外断开: room={RoomId}", _huyaRoomId);
+        ScheduleAutoReconnect();
+    }
+
+    private void ScheduleAutoReconnect()
+    {
+        if (Volatile.Read(ref _exiting) != 0) return;
+        if (GetConfiguredRoomId() is null) return;
+
+        var client = _huyaClient;
+        if (client is null || client.IsConnected) return;
+        if (Interlocked.CompareExchange(ref _autoReconnectRunning, 1, 0) != 0) return;
+
+        _ = AutoReconnectLoopAsync();
+    }
+
+    private async Task AutoReconnectLoopAsync()
+    {
+        var delay = InitialReconnectDelay;
+
+        try
+        {
+            while (Volatile.Read(ref _exiting) == 0)
+            {
+                var current = _huyaClient;
+                if (current is null)
+                {
+                    Log.Information("[Huya] 没有活动客户端，结束自动重连");
+                    return;
+                }
+
+                if (current.IsConnected)
+                {
+                    Log.Information("[Huya] 连接已恢复，结束自动重连");
+                    return;
+                }
+
+                var roomId = GetConfiguredRoomId();
+                if (roomId is null)
+                {
+                    Log.Information("[Huya] 房间号为空，结束自动重连");
+                    return;
+                }
+
+                Log.Warning(
+                    "[Huya] 连接不可用，{DelaySeconds} 秒后自动重连: room={RoomId}",
+                    (int)delay.TotalSeconds,
+                    roomId);
+
+                await Task.Delay(delay, _appLifetimeCts.Token).ConfigureAwait(false);
+                await _huyaSyncLock.WaitAsync(_appLifetimeCts.Token).ConfigureAwait(false);
+                try
+                {
+                    if (Volatile.Read(ref _exiting) != 0) return;
+
+                    var desiredRoomId = GetConfiguredRoomId();
+                    if (desiredRoomId is null) return;
+                    if (_huyaClient?.IsConnected == true) return;
+
+                    Log.Information("[Huya] 正在自动重连: room={RoomId}", desiredRoomId);
+                    await StopHuyaClientAsync().ConfigureAwait(false);
+                    Dispatcher.UIThread.Post(() => _danmuOverlay?.Clear());
+                    await StartHuyaClientAsync(desiredRoomId, showConnectedNotice: false).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _huyaSyncLock.Release();
+                }
+
+                if (_huyaClient?.IsConnected == true)
+                {
+                    Log.Information("[Huya] 自动重连成功: room={RoomId}", roomId);
+                    return;
+                }
+
+                delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, MaxReconnectDelay.TotalSeconds));
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            Log.Information("[Huya] 自动重连已取消");
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "[Huya] 自动重连失败");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _autoReconnectRunning, 0);
+
+            if (Volatile.Read(ref _exiting) == 0 &&
+                GetConfiguredRoomId() is not null &&
+                _huyaClient is { IsConnected: false })
+            {
+                ScheduleAutoReconnect();
+            }
+        }
+    }
+
+    private string? GetConfiguredRoomId()
+    {
+        var roomId = _settingsService.Settings.RoomId;
+        return string.IsNullOrWhiteSpace(roomId) ? null : roomId.Trim();
     }
 
     private void ReportHuyaError(string message, Exception? exception = null)
@@ -381,13 +508,22 @@ public partial class App : Application
                 return;
             }
 
-            if (string.Equals(_huyaRoomId, desiredRoomId, StringComparison.Ordinal))
+            var sameRoom = string.Equals(_huyaRoomId, desiredRoomId, StringComparison.Ordinal);
+            if (sameRoom && _huyaClient?.IsConnected == true)
             {
                 Log.Information("[Huya] 房间号未变化，保持当前连接: {RoomId}", desiredRoomId);
                 return;
             }
 
-            Log.Information("[Huya] 房间号变更: {OldRoomId} -> {NewRoomId}", _huyaRoomId, desiredRoomId);
+            if (sameRoom)
+            {
+                Log.Warning("[Huya] 房间号未变化但连接不可用，重新连接: {RoomId}", desiredRoomId);
+            }
+            else
+            {
+                Log.Information("[Huya] 房间号变更: {OldRoomId} -> {NewRoomId}", _huyaRoomId, desiredRoomId);
+            }
+
             await StopHuyaClientAsync();
             _danmuOverlay?.Clear();
 
@@ -444,6 +580,11 @@ public partial class App : Application
 
     public async void ExitApplication()
     {
+        if (Interlocked.Exchange(ref _exiting, 1) != 0) return;
+
+        Log.Information("收到退出请求，取消自动重连");
+        _appLifetimeCts.Cancel();
+
         _danmuFlushTimer?.Stop();
         _trayService?.Dispose();
         _trayService = null;
