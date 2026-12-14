@@ -18,7 +18,7 @@ public partial class App : Application
 {
     private static readonly TimeSpan EnterCooldown = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan DanmuFlushInterval = TimeSpan.FromMilliseconds(33);
-    private static readonly TimeSpan InitialReconnectDelay = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan InitialReconnectDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaxReconnectDelay = TimeSpan.FromSeconds(30);
     private const int MaxPendingDanmu = 200;
     private const int DanmuFlushBatchSize = 16;
