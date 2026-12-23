@@ -13,13 +13,6 @@ public sealed class AppSettingsService
 
     public AppSettings Settings { get; private set; } = new();
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true
-    };
-
     public AppSettingsService()
     {
         SettingsDirectory = Path.Combine(
@@ -40,7 +33,8 @@ public sealed class AppSettingsService
                 try
                 {
                     var json = File.ReadAllText(SettingsPath);
-                    Settings = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+                    Settings = JsonSerializer.Deserialize(json, AppSettingsJsonContext.Default.AppSettings)
+                               ?? new AppSettings();
                 }
                 catch (Exception ex)
                 {
@@ -79,7 +73,10 @@ public sealed class AppSettingsService
         try
         {
             Directory.CreateDirectory(SettingsDirectory);
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(settings, JsonOptions));
+            File.WriteAllText(
+                SettingsPath,
+                JsonSerializer.Serialize(settings, AppSettingsJsonContext.Default.AppSettings)
+            );
             Settings = settings;
             return true;
         }
