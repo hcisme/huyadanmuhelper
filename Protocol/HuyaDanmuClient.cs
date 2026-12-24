@@ -586,6 +586,9 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
                 case EWebSocketCommandType.EWSCmdS2C_MsgPushReq:
                     HandlePush(command.VData);
                     break;
+                case EWebSocketCommandType.EWSCmdS2C_MsgPushReq_V2:
+                    HandlePushV2(command.VData);
+                    break;
                 default:
                     if (_unknownCommandTypes.Add(command.ICmdType))
                     {
@@ -667,12 +670,32 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
         var input = new JceInputStream(data);
         var push = new WSPushMessage();
         push.ReadFrom(input);
+        DispatchPush(push.IUri, push.SMsg);
+    }
 
-        if (!TafMx.UriMapping.TryGetValue(push.IUri, out var factory))
+    private void HandlePushV2(byte[] data)
+    {
+        _lastPushAtUtc = DateTime.UtcNow;
+        _pushCount++;
+        _pushStallLogged = false;
+
+        var input = new JceInputStream(data);
+        var push = new WSPushMessageV2();
+        push.ReadFrom(input);
+
+        foreach (var item in push.VItems.Value)
         {
-            if (_unknownUris.Add(push.IUri))
+            DispatchPush(item.IUri, item.SMsg);
+        }
+    }
+
+    private void DispatchPush(long uri, byte[] payload)
+    {
+        if (!TafMx.UriMapping.TryGetValue(uri, out var factory))
+        {
+            if (_unknownUris.Add(uri))
             {
-                Log.Warning("[Huya] 未处理的推送 URI: uri={Uri}, length={Length}", push.IUri, push.SMsg.Length);
+                Log.Warning("[Huya] 未处理的推送 URI: uri={Uri}, length={Length}", uri, payload.Length);
             }
 
             return;
@@ -682,19 +705,19 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
         try
         {
             message = factory();
-            message.ReadFrom(new JceInputStream(push.SMsg));
+            message.ReadFrom(new JceInputStream(payload));
         }
         catch (Exception ex)
         {
-            var prefixLength = Math.Min(96, push.SMsg.Length);
+            var prefixLength = Math.Min(96, payload.Length);
             EmitError(
                 2,
-                $"推送解包失败: uri={push.IUri}, length={push.SMsg.Length}, hexPrefix={Convert.ToHexString(push.SMsg.AsSpan(0, prefixLength))}, error={ex.Message}",
+                $"推送解包失败: uri={uri}, length={payload.Length}, hexPrefix={Convert.ToHexString(payload.AsSpan(0, prefixLength))}, error={ex.Message}",
                 ex);
             return;
         }
 
-        switch (push.IUri)
+        switch (uri)
         {
             case 1400 when message is MessageNotice notice:
                 _lastChatAtUtc = DateTime.UtcNow;
@@ -735,7 +758,7 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
                     enter.TGuardInfo.IGuardLevel));
                 break;
             case 6501 or 6502 or 6507 when message is IHuyaGiftPacket gift:
-                EmitGift(push.IUri, gift);
+                EmitGift(uri, gift);
                 break;
             case 8006 when message is AttendeeCountNotice attendee:
                 Log.Debug("[在线人数] {Count}", attendee.IAttendeeCount);
@@ -747,13 +770,13 @@ public sealed class HuyaDanmuClient : IAsyncDisposable
                 // EmitLog($"[贵族榜] 贵族/守护人数 total={stat.ITotal} totalNum={stat.ITotalNum}");
                 break;
             case 1001 when message is NobleNotice noble:
-                EmitNobleGuardNotice(push.IUri, "贵族通知", noble.TNobleInfo, noble.SBubble);
+                EmitNobleGuardNotice(uri, "贵族通知", noble.TNobleInfo, noble.SBubble);
                 break;
             case 1002 or 1005 when message is NobleEnterNotice nobleEnter:
-                EmitNobleGuardNotice(push.IUri, "贵族进房", nobleEnter.TNobleInfo, string.Empty);
+                EmitNobleGuardNotice(uri, "贵族进房", nobleEnter.TNobleInfo, string.Empty);
                 break;
             case 1006 when message is NobleLevelNotice nobleLevel:
-                EmitNobleGuardNotice(push.IUri, "贵族等级变化", nobleLevel.TNobleInfo, nobleLevel.SBubble);
+                EmitNobleGuardNotice(uri, "贵族等级变化", nobleLevel.TNobleInfo, nobleLevel.SBubble);
                 break;
             case 1020001 when message is GuardianPresenterInfoNotice guardian:
                 EmitGuardianNotice(guardian);

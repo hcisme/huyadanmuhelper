@@ -79,6 +79,48 @@ public sealed class WSPushMessage : IJceSerializable
     }
 }
 
+public sealed class WSPushMessageV2 : IJceSerializable
+{
+    public string SGroupId { get; set; } = string.Empty;
+
+    public JceVector<WSPushMessageV2Item> VItems { get; } = new(JceTypes.Struct<WSPushMessageV2Item>());
+
+    public void WriteTo(JceOutputStream output)
+    {
+        output.WriteString(0, SGroupId);
+        output.WriteVector(1, VItems);
+    }
+
+    public void ReadFrom(JceInputStream input)
+    {
+        SGroupId = input.ReadString(0, false, SGroupId);
+        input.ReadVector(1, false, VItems);
+    }
+}
+
+public sealed class WSPushMessageV2Item : IJceSerializable
+{
+    public long IUri { get; set; }
+
+    public byte[] SMsg { get; set; } = Array.Empty<byte>();
+
+    public long LMsgId { get; set; }
+
+    public void WriteTo(JceOutputStream output)
+    {
+        output.WriteInt64(0, IUri);
+        output.WriteBytes(1, SMsg);
+        output.WriteInt64(2, LMsgId);
+    }
+
+    public void ReadFrom(JceInputStream input)
+    {
+        IUri = input.ReadInt64(0, false, IUri);
+        SMsg = input.ReadBytes(1, false, SMsg);
+        LMsgId = input.ReadInt64(2, false, LMsgId);
+    }
+}
+
 public sealed class UserId : IJceSerializable
 {
     public long LUid { get; set; }
